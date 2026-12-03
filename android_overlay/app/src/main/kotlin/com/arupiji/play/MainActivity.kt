@@ -28,6 +28,8 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, "arupiji/native").setMethodCallHandler { call, result -> handleNative(call, result) }
         MethodChannel(messenger, "arupiji/studio").setMethodCallHandler { call, result -> handleStudio(call, result) }
+        // terjemahan bertahap (pilih bagian, edit teks, teks di gambar)
+        TranslateChannel.register(messenger, applicationContext)
     }
 
     // ------------------------------------------------------------ util argumen

@@ -57,6 +57,68 @@ GROOVY
       ;;
   esac
 fi
+
+# Tanda tangan tetap. Tanpa ini, tiap build di GitHub memakai debug key yang baru dibuat di mesin
+# sementara, jadi tanda tangan APK berbeda tiap build. Android menolak update di atas versi lama
+# (pengguna harus uninstall dulu), dan save yang ada di dalam app ikut hilang.
+# Blok ini baru aktif kalau android/key.properties ada (dibuat oleh workflow dari GitHub Secrets).
+# Kalau tidak ada, build berjalan seperti biasa dengan debug key.
+if ! grep -q "arupiji-signing" "$GRADLE"; then
+  case "$GRADLE" in
+    *.kts)
+      cat >> "$GRADLE" <<'KTS'
+
+// arupiji-signing
+val arupijiKeyFile = rootProject.file("key.properties")
+if (arupijiKeyFile.exists()) {
+    val arupijiKeyProps = java.util.Properties()
+    java.io.FileInputStream(arupijiKeyFile).use { arupijiKeyProps.load(it) }
+    android {
+        signingConfigs {
+            create("arupijiRelease") {
+                storeFile = file(arupijiKeyProps.getProperty("storeFile"))
+                storePassword = arupijiKeyProps.getProperty("storePassword")
+                keyAlias = arupijiKeyProps.getProperty("keyAlias")
+                keyPassword = arupijiKeyProps.getProperty("keyPassword")
+            }
+        }
+        buildTypes {
+            getByName("release") {
+                signingConfig = signingConfigs.getByName("arupijiRelease")
+            }
+        }
+    }
+}
+KTS
+      ;;
+    *)
+      cat >> "$GRADLE" <<'GROOVY'
+
+// arupiji-signing
+def arupijiKeyFile = rootProject.file('key.properties')
+if (arupijiKeyFile.exists()) {
+    def arupijiKeyProps = new Properties()
+    arupijiKeyProps.load(new FileInputStream(arupijiKeyFile))
+    android {
+        signingConfigs {
+            arupijiRelease {
+                storeFile file(arupijiKeyProps['storeFile'])
+                storePassword arupijiKeyProps['storePassword']
+                keyAlias arupijiKeyProps['keyAlias']
+                keyPassword arupijiKeyProps['keyPassword']
+            }
+        }
+        buildTypes {
+            release {
+                signingConfig signingConfigs.arupijiRelease
+            }
+        }
+    }
+}
+GROOVY
+      ;;
+  esac
+fi
 rm -rf test
 
 # Pustaka OCR (ML Kit, jalan di HP tanpa internet) untuk membaca tulisan di gambar game

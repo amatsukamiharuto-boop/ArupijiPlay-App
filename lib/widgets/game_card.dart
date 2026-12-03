@@ -9,6 +9,7 @@ import '../services/settings_store.dart';
 
 enum GameAction { studio, rename, delete }
 
+/// Kartu poster: sampul memenuhi kartu, judul di atas gradasi gelap. Ketuk kartu untuk main.
 class GameCard extends StatelessWidget {
   const GameCard({
     super.key,
@@ -28,71 +29,75 @@ class GameCard extends StatelessWidget {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Material(
       color: scheme.surface,
-      elevation: dark ? 0 : 1.5,
-      borderRadius: BorderRadius.circular(14),
+      elevation: dark ? 0 : 2,
+      borderRadius: BorderRadius.circular(20),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onPlay,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Stack(
+          fit: StackFit.expand,
           children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _poster(scheme),
-                  Positioned(
-                    left: 8,
-                    top: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withAlpha(180),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(game.engine,
-                          style: const TextStyle(fontSize: 11, color: Color(0xFF8FD0F7), fontWeight: FontWeight.w600)),
-                    ),
+            _poster(),
+            // gradasi supaya judul tetap terbaca di atas sampul yang terang
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.42, 1.0],
+                    colors: [Colors.transparent, Colors.black.withAlpha(220)],
                   ),
-                  Positioned(
-                    right: 2,
-                    top: 2,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: Colors.black.withAlpha(110),
-                        shape: BoxShape.circle,
-                      ),
-                      child: PopupMenuButton<GameAction>(
-                        icon: const Icon(Icons.more_vert, size: 20, color: Colors.white),
-                        onSelected: onAction,
-                        itemBuilder: (_) => [
-                          if (Features.showTranslation)
-                            PopupMenuItem(value: GameAction.studio, child: Text(context.t('Terjemahan offline', 'Offline translation'))),
-                          PopupMenuItem(value: GameAction.rename, child: Text(context.t('Ubah judul', 'Rename'))),
-                          PopupMenuItem(value: GameAction.delete, child: Text(context.t('Hapus dari pustaka', 'Remove from library'))),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-              child: Text(game.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+            Positioned(
+              left: 10,
+              top: 10,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.black.withAlpha(150),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(game.engine.replaceFirst('RPG Maker ', ''),
+                    style: const TextStyle(fontSize: 11, color: Color(0xFF8FD0F7), fontWeight: FontWeight.w700)),
+              ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-              child: FilledButton.icon(
-                onPressed: onPlay,
-                icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                label: Text(context.t('Main', 'Play')),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(36),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            Positioned(
+              right: 2,
+              top: 2,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.black.withAlpha(100),
+                  shape: BoxShape.circle,
+                ),
+                child: PopupMenuButton<GameAction>(
+                  icon: const Icon(Icons.more_vert, size: 20, color: Colors.white),
+                  onSelected: onAction,
+                  itemBuilder: (_) => [
+                    if (Features.showTranslation)
+                      PopupMenuItem(value: GameAction.studio, child: Text(context.t('Terjemahan offline', 'Offline translation'))),
+                    PopupMenuItem(value: GameAction.rename, child: Text(context.t('Ubah judul', 'Rename'))),
+                    PopupMenuItem(value: GameAction.delete, child: Text(context.t('Hapus dari pustaka', 'Remove from library'))),
+                  ],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: 12,
+              child: Text(
+                game.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14.5,
+                  height: 1.2,
+                  shadows: [Shadow(color: Colors.black54, blurRadius: 6)],
                 ),
               ),
             ),
@@ -102,21 +107,29 @@ class GameCard extends StatelessWidget {
     );
   }
 
-  Widget _poster(ColorScheme scheme) {
+  Widget _poster() {
     final cover = game.cover;
     if (cover != null && File(cover).existsSync()) {
-      return Image.file(File(cover), fit: BoxFit.cover, cacheWidth: 420, errorBuilder: (_, __, ___) => _fallback(scheme));
+      return Image.file(File(cover), fit: BoxFit.cover, cacheWidth: 420, errorBuilder: (_, __, ___) => _fallback());
     }
-    return _fallback(scheme);
+    return _fallback();
   }
 
-  Widget _fallback(ColorScheme scheme) {
-    final initial = game.title.trim().isEmpty ? '?' : game.title.trim()[0].toUpperCase();
+  /// Tanpa sampul: gradasi warna yang diturunkan dari judul, jadi tiap game punya warna sendiri.
+  Widget _fallback() {
+    final title = game.title.trim();
+    final initial = title.isEmpty ? '?' : title[0].toUpperCase();
+    final hash = title.codeUnits.fold<int>(0, (a, b) => (a * 31 + b) & 0x7fffffff);
+    final hue = (hash % 360).toDouble();
+    final c1 = HSLColor.fromAHSL(1, hue, 0.50, 0.32).toColor();
+    final c2 = HSLColor.fromAHSL(1, (hue + 45) % 360, 0.55, 0.18).toColor();
     return Container(
-      color: scheme.primary.withAlpha(40),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [c1, c2]),
+      ),
       alignment: Alignment.center,
       child: Text(initial,
-          style: TextStyle(fontSize: 54, fontWeight: FontWeight.w700, color: scheme.primary)),
+          style: TextStyle(fontSize: 72, fontWeight: FontWeight.w800, color: Colors.white.withAlpha(70))),
     );
   }
 }

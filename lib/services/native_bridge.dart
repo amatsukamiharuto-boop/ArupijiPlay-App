@@ -42,7 +42,7 @@ class NativeBridge {
       'lang': s.targetLang,
       'glossary': s.glossary,
       // terjemahan langsung dan debug disembunyikan dulu
-      'translate': Features.showTranslation && s.autoTranslate,
+      'translate': Features.showLiveTranslation && s.autoTranslate,
       'debug': Features.showDebug && s.debug,
       // semua ini diatur dari halaman Pengaturan
       'gamepad': s.gamepad,
@@ -53,6 +53,7 @@ class NativeBridge {
       'fps': s.fps,
       'btnScale': s.btnScale,
       'appLang': s.appLang,
+      'controlMode': s.controlMode,
       'resetControls': s.resetControls,
     });
   }

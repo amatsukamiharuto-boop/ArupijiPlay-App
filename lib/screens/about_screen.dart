@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../config/app_info.dart';
 import '../services/i18n.dart';
 import '../services/settings_store.dart';
+import 'onboarding_screen.dart';
 
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
@@ -14,15 +15,15 @@ class AboutScreen extends StatelessWidget {
     'Siapkan folder game RPG Maker MV atau MZ di HP (hasil ekstrak, bukan file zip).',
     'Tekan Tambah Game di Pustaka, pilih Tanpa salin (cepat) atau Salin ke app, lalu pilih foldernya.',
     'Tekan Main. Tombol di layar langsung muncul tanpa plugin tambahan.',
-    'Di dalam game, tekan tombol garis tiga di pojok kiri atas untuk mengatur posisi dan ukuran tombol atau membuka Cheat.',
-    'Atur tombol, kursor, cheat, FPS, bahasa, dan izin penyimpanan dari halaman Pengaturan.',
+    'Di dalam game, tekan tombol garis tiga di pojok kiri atas untuk membuka menu: tombol layar, mode hemat, Cheat, dan Fix Crash.',
+    'Atur mode tombol, performa, kursor, cheat, FPS, bahasa, dan izin penyimpanan dari halaman Pengaturan.',
   ];
   static const _stepsEn = [
     'Prepare an RPG Maker MV or MZ game folder on your phone (extracted, not a zip file).',
     'Tap Add Game in Library, choose No copy (fast) or Copy into app, then pick the folder.',
     'Tap Play. The on-screen buttons appear right away, no extra plugin needed.',
-    'Inside the game, tap the three-line button at the top left to edit button position and size or open Cheat.',
-    'Set buttons, cursor, cheat, FPS, language, and storage permission from the Settings page.',
+    'Inside the game, tap the three-line button at the top left to open the menu: on-screen buttons, power saver, Cheat, and Fix Crash.',
+    'Set button mode, performance, cursor, cheat, FPS, language, and storage permission from the Settings page.',
   ];
 
   /// Buka halaman Lapor Bug di website. Kalau gagal dibuka, tampilkan pesan.
@@ -123,6 +124,12 @@ class AboutScreen extends StatelessWidget {
                 onPressed: () => launchUrl(Uri.parse('mailto:${AppInfo.contactEmail}')),
                 icon: const Icon(Icons.mail_outline, size: 18),
                 label: const Text('Email'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => const OnboardingScreen(replay: true))),
+                icon: const Icon(Icons.help_outline, size: 18),
+                label: Text(context.t('Lihat panduan', 'View guide')),
               ),
               OutlinedButton.icon(
                 onPressed: () => _openReport(context),

@@ -1,7 +1,13 @@
-/// Fitur yang disembunyikan dulu. Ubah ke true saat siap dikeluarkan di update berikutnya.
+/// Penanda fitur. Ubah ke true atau false di sini.
 class Features {
-  /// Terjemahan AI: pengaturan API, terjemahan offline (Studio), dan terjemahan langsung.
-  static const showTranslation = false;
+  /// Terjemahan bertahap: Pengaturan > Terjemahan, dan menu titik tiga di kartu game.
+  static const showTranslation = true;
+
+  /// Terjemahan langsung saat bermain (belum dipakai).
+  static const showLiveTranslation = false;
+
+  /// Kolom API, model, dan key di halaman Pengaturan. Sengaja disembunyikan: diatur lewat TranslateConfig.
+  static const showAiConfig = false;
 
   /// Mode debug dan halaman log error.
   static const showDebug = false;

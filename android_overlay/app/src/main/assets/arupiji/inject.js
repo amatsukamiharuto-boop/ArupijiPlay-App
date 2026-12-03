@@ -1,6 +1,8 @@
 /*
  * ArupijiPlay - skrip yang disuntik otomatis ke halaman game.
- * Isinya: kontrol layar yang bisa diatur, menu overlay, log debug, dan terjemahan langsung (opsional).
+ * Isinya: kontrol layar (mode tetap atau bisa diatur), menu overlay, log debug, kursor, cheat,
+ * perbaikan crash, dan terjemahan langsung (opsional).
+ * Bekerja untuk game RPG Maker MV/MZ dan juga game HTML biasa.
  */
 (function () {
   'use strict';
@@ -9,8 +11,19 @@
 
   var N = window.ArupijiNative;
   var prefs = { translate: false, gamepad: true, opacity: 0.55, hasKey: false, lang: 'Indonesian', title: '', debug: false, cursor: false, cursorSpeed: 1.6, audioExt: '',
-    cheat: true, fps: false, appLang: 'id', btnScale: 1 };
+    cheat: true, fps: false, appLang: 'id', btnScale: 1, controlMode: 'fixed' };
   try { prefs = JSON.parse(N.getPrefs()); } catch (e) {}
+  if (prefs.controlMode !== 'custom') prefs.controlMode = 'fixed';
+  // profil performa dari native: tier low/mid/high, batas FPS (0 = bebas), batas cache gambar (juta piksel)
+  var perf = prefs.perf || { tier: 'high', fpsCap: 0, cacheMpx: 0, ramMb: 0 };
+
+  // RPG Maker atau game HTML biasa. Game HTML tidak boleh diubah gayanya (misalnya overflow) dan butuh
+  // kursor yang mengirim klik ke elemen, bukan ke canvas.
+  function detectRM() {
+    return !!((window.SceneManager && window.Graphics) || (window.PluginManager && window.$plugins));
+  }
+  var isRM = detectRM();
+  var BOOT_T0 = Date.now();
 
   function savePref(k, v) {
     prefs[k] = v;
@@ -20,6 +33,7 @@
   /* ---------- log error ---------- */
 
   var jsErrors = [];
+  var lastCrash = '';
   function nlog(level, msg) {
     msg = String(msg);
     try { N.log(level, msg); } catch (e) {}
@@ -34,6 +48,10 @@
       ? e.message + ' (' + String(e.filename || '').split('/').pop() + ':' + (e.lineno || 0) + ')'
       : 'Gagal memuat: ' + ((e.target && (e.target.src || e.target.href)) || '?');
     nlog('E', m);
+    // Jaring pengaman: kalau fitur PC dipanggil sebelum tiruannya aktif, muat ulang sekali secara otomatis
+    try {
+      if (classifyCrash(m).kind === 'node') { lastCrash = m; autoReloadSoon(); }
+    } catch (x) {}
   }, true);
   window.addEventListener('unhandledrejection', function (e) {
     nlog('E', 'Promise: ' + ((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
@@ -200,12 +218,14 @@
   if (!document.querySelector('meta[name=viewport]')) {
     var vp = document.createElement('meta');
     vp.name = 'viewport';
-    vp.content = 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover';
+    // game HTML boleh di-zoom, game RPG Maker tidak
+    vp.content = isRM
+      ? 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover'
+      : 'width=device-width,initial-scale=1,viewport-fit=cover';
     document.head.appendChild(vp);
   }
 
   var css = [
-    'html,body{margin:0;padding:0;background:#000;overflow:hidden}',
     '#arp-root{position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:2147483000;',
     'font-family:sans-serif;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}',
     '#arp-root *{box-sizing:border-box}',
@@ -232,6 +252,15 @@
     'background:rgba(255,255,255,.14);border:2px solid rgba(255,255,255,.38);color:#fff;font-weight:700;touch-action:none}',
     '.arp-ctl.on{background:rgba(143,208,247,.55)}',
     '.arp-stick{background:rgba(255,255,255,.1)}',
+    '.arp-dpad{display:block;border:0;border-radius:0;background:transparent}',
+    '.arp-dpad .arp-arm{position:absolute;width:33.34%;height:33.34%;display:flex;align-items:center;justify-content:center;',
+    'background:rgba(20,24,32,.55);border:2px solid rgba(255,255,255,.38);border-radius:8px;color:#e8eef5;font-size:inherit;pointer-events:none}',
+    '.arp-dpad .arp-arm.on{background:rgba(143,208,247,.6)}',
+    '.arp-dpad .arp-arm-u{left:33.33%;top:0}.arp-dpad .arp-arm-d{left:33.33%;top:66.66%}',
+    '.arp-dpad .arp-arm-l{left:0;top:33.33%}.arp-dpad .arp-arm-r{left:66.66%;top:33.33%}',
+    '.arp-dpad .arp-dp-dot{position:absolute;left:33.33%;top:33.33%;width:33.34%;height:33.34%;background:rgba(20,24,32,.55);',
+    'border:2px solid rgba(255,255,255,.38);pointer-events:none}',
+    '.arp-dpad .arp-dp-dot:after{content:"";position:absolute;left:50%;top:50%;width:22%;height:22%;margin:-11% 0 0 -11%;border-radius:50%;background:rgba(255,255,255,.35)}',
     '.arp-thumb{position:absolute;border-radius:50%;background:rgba(143,208,247,.5);border:2px solid rgba(255,255,255,.55)}',
     '.arp-editing .arp-ctl{border-style:dashed}',
     '.arp-ctl.sel{outline:3px solid #ffd54f}',
@@ -260,11 +289,23 @@
   st.textContent = css;
   document.head.appendChild(st);
 
+  // Hanya untuk RPG Maker: halaman tidak boleh bergeser. Game HTML biasa tetap boleh di-scroll.
+  var rmStyle = null;
+  function applyEngineStyles() {
+    if (isRM && !rmStyle) {
+      rmStyle = document.createElement('style');
+      rmStyle.textContent = 'html,body{margin:0;padding:0;background:#000;overflow:hidden}';
+      document.head.appendChild(rmStyle);
+    }
+  }
+  applyEngineStyles();
+
   /* ---------- bahasa tampilan overlay (id / en) ---------- */
 
   var LANG = (prefs.appLang === 'en') ? 'en' : 'id';
   var EN = {
     'Atur posisi dan ukuran tombol': 'Edit button position and size',
+    'Tombol layar': 'On-screen buttons',
     'Cheat (mirip MTools)': 'Cheat',
     'Keluar ke launcher': 'Exit to launcher',
     'Geser tombol untuk memindah. Ukuran:': 'Drag a button to move it. Size:',
@@ -361,7 +402,31 @@
     'Peta tidak tersedia, pakai Kembali ke Title': 'Map unavailable, use Back to Title',
     'Game mengalami crash': 'The game crashed', 'Perbaiki sekarang': 'Fix now', 'Abaikan': 'Ignore',
     'Perbaikan dijalankan. Kalau masih error, coba Muat save terakhir atau Kembali ke Title': 'Fix applied. If it still errors, try Load last save or Back to Title',
-    'Perbaikan gagal, coba Kembali ke Title': 'Fix failed, try Back to Title'
+    'Perbaikan gagal, coba Kembali ke Title': 'Fix failed, try Back to Title',
+    // ---- diagnosa dan perbaikan pintar ----
+    'DIAGNOSA': 'DIAGNOSIS',
+    'Muat ulang game': 'Reload game', 'Paksa lanjut': 'Force continue', 'Salin laporan': 'Copy report',
+    'Game belum mulai': 'The game has not started',
+    'Laporan disalin, kirim lewat Lapor Bug': 'Report copied, send it through Report a Bug',
+    'Memuat ulang game dengan perbaikan...': 'Reloading the game with the fix...',
+    'Memuat ulang game...': 'Reloading the game...',
+    'Masih error setelah dimuat ulang. Salin laporan lalu kirim lewat Lapor Bug': 'Still failing after a reload. Copy the report and send it through Report a Bug',
+    'Plugin game memanggil fitur PC: ': 'A game plugin calls a PC-only feature: ',
+    'Fitur itu ditiru oleh app. Memuat ulang game membuat tiruannya aktif sejak awal.': 'The app emulates it. Reloading the game makes the emulation active from the start.',
+    'Ada file game yang tidak bisa dimuat. Cek folder game, atau tambahkan ulang game ini.': 'A game file could not be loaded. Check the game folder, or add the game again.',
+    'Data game sedang tidak konsisten (biasanya dari event atau save). Kembali ke peta atau Title biasanya membantu.': 'Game data is inconsistent (usually from an event or a save). Going back to the map or Title usually helps.',
+    'Penyebab belum dikenali. Coba perbaikan otomatis, lalu salin laporan kalau masih error.': 'Cause not recognized. Try the auto fix, then copy the report if it still fails.',
+    'Data game belum selesai dimuat: ': 'Game data is not loaded yet: ',
+    'File bermasalah: ': 'Problem file: ',
+    'Gambar masih dimuat. Game besar bisa lama di HP.': 'Images are still loading. Big games can be slow on a phone.',
+    'Error terakhir: ': 'Last error: ',
+    'Tidak ada error JavaScript. Game mungkin masih memuat file besar.': 'No JavaScript error. The game may still be loading big files.',
+    'Muat ulang game (pasang perbaikan sejak awal)': 'Reload game (apply the fix from the start)',
+    'Grafis HP berhenti (memori grafis habis atau driver bermasalah). Tutup aplikasi lain lalu muat ulang game.': 'The phone graphics stopped (out of graphics memory or a driver problem). Close other apps, then reload the game.',
+    'Grafis berhenti': 'Graphics stopped',
+    'Mode hemat (30 FPS)': 'Power saver (30 FPS)',
+    'Mode hemat aktif: game lebih ringan': 'Power saver on: the game is lighter',
+    'Mode hemat mati': 'Power saver off'
   };
   var EN_PREFIX = Object.keys(EN).filter(function (k) { return /[:#] $|#$| $/.test(k) && k.length > 3; });
   function T(s) {
@@ -701,9 +766,17 @@
   var tries = 0;
   var hookTimer = setInterval(function () {
     tries++;
+    // engine bisa selesai dimuat belakangan: deteksi ulang
+    if (!isRM && detectRM()) {
+      isRM = true;
+      applyEngineStyles();
+      if (!padTouched) padShown = !!prefs.gamepad;
+      applyPadPrefs();
+    }
     var a = hookMessages(), b = hookUI();
     hookLoadError();
     hookAudio();
+    applyCacheLimit();
     installStorage();
     hookCrash();
     if ((a && b) || tries > 120) {
@@ -718,7 +791,64 @@
     }
   }, 500);
 
-  /* ---------- kontrol layar (bisa diatur) ---------- */
+  /* ---------- optimasi untuk HP RAM kecil ---------- */
+
+  // Batas FPS. RPG Maker menghitung waktu sendiri (akumulator), jadi kecepatan game tetap benar:
+  // di 30 FPS game memproses 2 langkah logika per gambar yang digambar. Beban CPU dan GPU turun hampir setengah.
+  var fpsCap = perf.fpsCap || 0;
+  (function installFrameCap() {
+    var realRaf = window.requestAnimationFrame && window.requestAnimationFrame.bind(window);
+    var realCancel = window.cancelAnimationFrame && window.cancelAnimationFrame.bind(window);
+    if (!realRaf || !realCancel || window.__arpRafCap) return;
+    window.__arpRafCap = true;
+    var nextId = 1, live = {}, curTs = -1, curOk = true, lastOk = 0;
+    // semua callback dalam satu frame memakai keputusan yang sama
+    function frameOk(ts) {
+      if (!fpsCap) return true;
+      if (ts !== curTs) {
+        curTs = ts;
+        curOk = ts - lastOk >= 1000 / fpsCap - 2;
+        if (curOk) lastOk = ts;
+      }
+      return curOk;
+    }
+    window.requestAnimationFrame = function (cb) {
+      var id = nextId++;
+      function tick(ts) {
+        if (!(id in live)) return;
+        if (!frameOk(ts)) { live[id] = realRaf(tick); return; }
+        delete live[id];
+        cb(ts);
+      }
+      live[id] = realRaf(tick);
+      return id;
+    };
+    window.cancelAnimationFrame = function (id) {
+      if (id in live) { realCancel(live[id]); delete live[id]; } else realCancel(id);
+    };
+  })();
+
+  // RPG Maker MV: cache gambar bawaan 10 juta piksel, dikecilkan di HP RAM kecil
+  function applyCacheLimit() {
+    try {
+      if (perf.cacheMpx && window.ImageCache && ImageCache.limit !== perf.cacheMpx * 1000000) ImageCache.limit = perf.cacheMpx * 1000000;
+    } catch (e) {}
+  }
+  applyCacheLimit();
+
+  // Dipanggil native saat Android minta app melepas memori
+  window.__arpTrim = function (level) {
+    try {
+      if (!isRM) return;
+      // hanya kalau tidak ada gambar yang sedang dimuat, supaya tidak ada layar yang kosong sesaat
+      if (window.ImageManager && ImageManager.isReady && ImageManager.isReady() && typeof ImageManager.clear === 'function') {
+        ImageManager.clear();
+        nlog('W', 'Memori dilepas atas permintaan sistem (level ' + level + ')');
+      }
+    } catch (e) {}
+  };
+
+  /* ---------- kontrol layar ---------- */
 
   var KEYS = [['Enter', 13], ['Esc', 27], ['Spasi', 32], ['Shift', 16], ['Ctrl', 17], ['Alt', 18], ['Tab', 9], ['Backspace', 8],
     ['Panah Atas', 38], ['Panah Bawah', 40], ['Panah Kiri', 37], ['Panah Kanan', 39], ['PageUp', 33], ['PageDown', 34]];
@@ -727,17 +857,29 @@
   for (ki = 0; ki <= 9; ki++) KEYS.push([String(ki), 48 + ki]);
   for (ki = 1; ki <= 12; ki++) KEYS.push(['F' + ki, 111 + ki]);
 
+  // Susunan bawaan mirip JoiPlay lama: D-pad di kiri, tombol aksi di kanan. Tidak perlu diatur lagi.
+  // Z/Enter = OK, X/Esc = batal dan menu, Shift = lari, Q dan W = halaman sebelum dan sesudahnya, I = item.
   var DEFAULT_LAYOUT = [
-    { id: 'stick', type: 'stick', x: 0.14, y: 0.70, s: 1 },
-    { id: 'e', type: 'key', label: 'E', code: 13, x: 0.91, y: 0.78, s: 1 },
-    { id: 'x', type: 'key', label: 'X', code: 88, x: 0.80, y: 0.86, s: 1 },
-    { id: 'shift', type: 'key', label: 'Shift', code: 16, x: 0.91, y: 0.54, s: 0.9 },
-    { id: 'i', type: 'action', action: 'inventory', label: 'I', x: 0.80, y: 0.62, s: 0.9 }
+    { id: 'dpad', type: 'dpad', x: 0.15, y: 0.68, s: 1 },
+    { id: 'z', type: 'key', label: 'Z', code: 90, x: 0.91, y: 0.74, s: 1 },
+    { id: 'x', type: 'key', label: 'X', code: 88, x: 0.81, y: 0.84, s: 1 },
+    { id: 'shift', type: 'key', label: 'Shift', code: 16, x: 0.91, y: 0.54, s: 0.85 },
+    { id: 'i', type: 'action', action: 'inventory', label: 'I', x: 0.71, y: 0.72, s: 0.8 },
+    { id: 'q', type: 'key', label: 'Q', code: 81, x: 0.66, y: 0.90, s: 0.72 },
+    { id: 'w', type: 'key', label: 'W', code: 87, x: 0.56, y: 0.90, s: 0.72 },
+    { id: 'enter', type: 'key', label: 'Enter', code: 13, x: 0.83, y: 0.12, s: 0.7 },
+    { id: 'esc', type: 'key', label: 'Esc', code: 27, x: 0.93, y: 0.12, s: 0.7 }
   ];
+
+  // Tombol layar: game RPG Maker mengikuti Pengaturan, game HTML biasa disembunyikan dulu
+  // (halaman HTML sudah bisa disentuh langsung). Bisa dinyalakan dari menu garis tiga.
+  var padShown = isRM ? !!prefs.gamepad : false;
+  var padTouched = false;
 
   /* ---------- kursor seperti mouse ---------- */
   // Seluruh layar jadi touchpad: satu jari menggeser kursor di mana saja.
-  // Jari lain yang menyentuh bagian kiri layar = klik kiri, bagian kanan layar = klik kanan.
+  // RPG Maker: jari lain yang menyentuh bagian kiri layar = klik kiri, bagian kanan layar = klik kanan.
+  // Game HTML: ketuk jari kedua = klik, geser jari kedua = scroll halaman.
 
   var cur = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
   var heldMask = 0;
@@ -747,19 +889,55 @@
     '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M3 2l16 9-7 2 4 8-3 1.5-4-8-5 5z" fill="#fff" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/></svg>');
   root.appendChild(cursorEl);
 
+  // Elemen halaman di bawah kursor, tanpa overlay milik app
+  function elementAt(x, y) {
+    var list = [];
+    try { list = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [document.elementFromPoint(x, y)]; } catch (e) {}
+    for (var i = 0; i < list.length; i++) {
+      var node = list[i];
+      if (node && !root.contains(node)) return node;
+    }
+    return document.body || document.documentElement;
+  }
   function gameTarget() {
-    return document.getElementById('GameCanvas') || document.getElementById('gameCanvas') || document.querySelector('canvas') || document;
+    if (isRM) return document.getElementById('GameCanvas') || document.getElementById('gameCanvas') || document.querySelector('canvas') || document;
+    return elementAt(cur.x, cur.y);
+  }
+  var lastOver = null;
+  function mouseInit(button) {
+    return { bubbles: true, cancelable: true, view: window, clientX: cur.x, clientY: cur.y,
+      screenX: cur.x, screenY: cur.y, button: button, buttons: heldMask, detail: 1 };
   }
   function sendMouse(type, button) {
     var bit = button === 2 ? 2 : 1;
     if (type === 'mousedown') heldMask |= bit;
-    var ev;
+    var target = gameTarget();
     try {
-      ev = new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: cur.x, clientY: cur.y,
-        screenX: cur.x, screenY: cur.y, button: button, buttons: heldMask, detail: 1 });
+      var init = mouseInit(button);
+      if (!isRM) {
+        // game HTML: hover, lalu pointer event (dipakai banyak game modern) sebelum mouse event
+        if (type === 'mousemove' && target !== lastOver) {
+          if (lastOver) lastOver.dispatchEvent(new MouseEvent('mouseout', init));
+          target.dispatchEvent(new MouseEvent('mouseover', init));
+          lastOver = target;
+        }
+        var pmap = { mousedown: 'pointerdown', mouseup: 'pointerup', mousemove: 'pointermove' };
+        if (pmap[type] && window.PointerEvent) {
+          var pi = mouseInit(button);
+          pi.pointerId = 1; pi.pointerType = 'mouse'; pi.isPrimary = true;
+          target.dispatchEvent(new PointerEvent(pmap[type], pi));
+        }
+      }
+      target.dispatchEvent(new MouseEvent(type, init));
     } catch (e) { return; }
-    gameTarget().dispatchEvent(ev);
     if (type === 'mouseup') heldMask &= ~bit;
+  }
+  function focusIfInput(t) {
+    try {
+      var n = t && t.nodeName;
+      if (n === 'INPUT' || n === 'TEXTAREA' || n === 'SELECT' || (t && t.isContentEditable)) t.focus();
+      else if (document.activeElement && document.activeElement !== document.body && document.activeElement.blur) document.activeElement.blur();
+    } catch (e) {}
   }
   function moveCursorTo(x, y) {
     cur.x = Math.max(0, Math.min(window.innerWidth - 1, x));
@@ -770,17 +948,45 @@
   }
   function clickAt(button) {
     sendMouse('mousedown', button);
-    setTimeout(function () { sendMouse('mouseup', button); if (button === 0) sendMouse('click', 0); }, 60);
+    setTimeout(function () {
+      sendMouse('mouseup', button);
+      if (button === 0) sendMouse('click', 0);
+      else if (!isRM) sendMouse('contextmenu', 2);
+      if (!isRM) focusIfInput(gameTarget());
+    }, 60);
   }
   cursorEl.style.left = cur.x + 'px';
   cursorEl.style.top = cur.y + 'px';
 
+  // scroll halaman HTML dengan jari kedua
+  function scrollableAncestor(node, dx, dy) {
+    while (node && node !== document.body && node !== document.documentElement && node.nodeType === 1) {
+      var cs = window.getComputedStyle(node);
+      var oy = /(auto|scroll)/.test(cs.overflowY) && node.scrollHeight > node.clientHeight;
+      var ox = /(auto|scroll)/.test(cs.overflowX) && node.scrollWidth > node.clientWidth;
+      if ((dy && oy) || (dx && ox)) return node;
+      node = node.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+  function domScroll(dx, dy) {
+    try {
+      var t = scrollableAncestor(elementAt(cur.x, cur.y), dx, dy);
+      if (t.scrollBy) t.scrollBy(dx, dy); else { t.scrollTop += dy; t.scrollLeft += dx; }
+      var target = elementAt(cur.x, cur.y);
+      target.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, view: window, clientX: cur.x, clientY: cur.y, deltaX: dx, deltaY: dy }));
+    } catch (e) {}
+  }
+
   var movePid = null, mlx = 0, mly = 0, mt0 = 0, mmoved = 0, extraBtn = {};
+  var scrollPid = null, slx = 0, sly = 0, smoved = 0, st0 = 0;
   cursorLayer.addEventListener('pointerdown', function (e) {
     if (!prefs.cursor || editing) return;
     try { cursorLayer.setPointerCapture(e.pointerId); } catch (x) {}
     if (movePid === null) {
       movePid = e.pointerId; mlx = e.clientX; mly = e.clientY; mt0 = Date.now(); mmoved = 0;
+    } else if (!isRM) {
+      if (scrollPid === null) { scrollPid = e.pointerId; slx = e.clientX; sly = e.clientY; smoved = 0; st0 = Date.now(); }
     } else {
       var btn = e.clientX < window.innerWidth / 2 ? 0 : 2;   // sisi kiri layar = klik kiri, sisi kanan = klik kanan
       extraBtn[e.pointerId] = btn;
@@ -789,6 +995,13 @@
     e.preventDefault();
   });
   cursorLayer.addEventListener('pointermove', function (e) {
+    if (e.pointerId === scrollPid) {
+      var sx = slx - e.clientX, sy = sly - e.clientY;
+      slx = e.clientX; sly = e.clientY;
+      smoved += Math.abs(sx) + Math.abs(sy);
+      if (smoved > 10) domScroll(sx, sy);
+      return;
+    }
     if (e.pointerId !== movePid) return;
     var dx = e.clientX - mlx, dy = e.clientY - mly;
     mlx = e.clientX; mly = e.clientY;
@@ -800,6 +1013,10 @@
     if (e.pointerId === movePid) {
       movePid = null;
       if (Date.now() - mt0 < 220 && mmoved < 8) clickAt(0);   // ketuk cepat satu jari = klik kiri
+    } else if (e.pointerId === scrollPid) {
+      scrollPid = null;
+      // ketuk jari kedua (tanpa geser) = klik: kiri di sisi kiri layar, kanan di sisi kanan
+      if (smoved <= 10 && Date.now() - st0 < 300) clickAt(e.clientX < window.innerWidth / 2 ? 0 : 2);
     } else if (extraBtn[e.pointerId] !== undefined) {
       var b = extraBtn[e.pointerId];
       delete extraBtn[e.pointerId];
@@ -812,11 +1029,14 @@
   cursorLayer.addEventListener('lostpointercapture', cursorEnd);
   function releaseCursor() {
     movePid = null;
+    scrollPid = null;
     extraBtn = {};
     if (heldMask) { sendMouse('mouseup', 0); sendMouse('mouseup', 2); heldMask = 0; }
   }
 
   function loadLayout() {
+    // Mode tombol tetap: selalu pakai susunan bawaan, tidak ada pengeditan
+    if (prefs.controlMode !== 'custom') return JSON.parse(JSON.stringify(DEFAULT_LAYOUT));
     var raw = '';
     try { raw = N.getControls(); } catch (e) {}
     if (raw) {
@@ -831,7 +1051,10 @@
     }
     return JSON.parse(JSON.stringify(DEFAULT_LAYOUT));
   }
-  function saveLayout() { try { N.setControls(JSON.stringify(layout)); } catch (e) {} }
+  function saveLayout() {
+    if (prefs.controlMode !== 'custom') return;
+    try { N.setControls(JSON.stringify(layout)); } catch (e) {}
+  }
 
   var layout = loadLayout();
   var nodes = {};
@@ -850,6 +1073,7 @@
     if (!n) return;
     var u = baseSize() * c.s, w = u, h = u;
     if (c.type === 'stick') { w = h = u * 2.1; }
+    else if (c.type === 'dpad') { w = h = u * 2.3; }
     else if (c.type === 'cpad') { w = u * 2.6; h = u * 1.8; }
     else if (c.type === 'click') { w = u * 1.5; h = u * 0.9; }
     n.style.width = w + 'px';
@@ -857,7 +1081,7 @@
     n.style.left = (c.x * window.innerWidth - w / 2) + 'px';
     n.style.top = (c.y * window.innerHeight - h / 2) + 'px';
     var mn = Math.min(w, h);
-    n.style.fontSize = (c.type === 'cpad' ? Math.max(10, mn * 0.16)
+    n.style.fontSize = (c.type === 'dpad' ? Math.max(11, mn * 0.12) : c.type === 'cpad' ? Math.max(10, mn * 0.16)
       : Math.max(11, mn * (String(c.label || '').length > 2 ? 0.3 : 0.38))) + 'px';
     if (n._thumb) {
       var ts = w * 0.42;
@@ -982,11 +1206,57 @@
     return n;
   }
 
+  // D-pad satu kesatuan: geser jari dari satu arah ke arah lain tanpa mengangkat jari. Empat arah saja,
+  // jadi tidak ada gerakan miring yang tidak sengaja seperti di joystick.
+  function makeDpad(c) {
+    var n = el('div', null, 'arp-ctl arp-dpad arp-hit');
+    var arms = {};
+    [['u', 38, '&#9650;'], ['d', 40, '&#9660;'], ['l', 37, '&#9664;'], ['r', 39, '&#9654;']].forEach(function (a) {
+      var d = el('div', null, 'arp-arm arp-arm-' + a[0], a[2]);
+      n.appendChild(d);
+      arms[a[1]] = d;
+    });
+    n.appendChild(el('div', null, 'arp-dp-dot'));
+    var pid = null;
+    function show() {
+      Object.keys(arms).forEach(function (k) { arms[k].classList.toggle('on', !!held[k]); });
+    }
+    function upd(e) {
+      var r = n.getBoundingClientRect();
+      var dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2), rad = r.width / 2;
+      var d = {};
+      if (Math.abs(dx) >= rad * 0.2 || Math.abs(dy) >= rad * 0.2) {
+        if (Math.abs(dx) > Math.abs(dy)) d.h = dx < 0 ? 37 : 39; else d.v = dy < 0 ? 38 : 40;
+      }
+      applyDir(d);
+      show();
+    }
+    n.addEventListener('pointerdown', function (e) {
+      if (editing) { startDrag(e, c, n); return; }
+      if (pid !== null) return;
+      pid = e.pointerId;
+      try { n.setPointerCapture(pid); } catch (x) {}
+      upd(e);
+      e.preventDefault();
+    });
+    n.addEventListener('pointermove', function (e) { if (!editing && e.pointerId === pid) upd(e); });
+    function end(e) {
+      if (editing || e.pointerId !== pid) return;
+      pid = null;
+      applyDir({});
+      show();
+    }
+    n.addEventListener('pointerup', end);
+    n.addEventListener('pointercancel', end);
+    n.addEventListener('lostpointercapture', end);
+    return n;
+  }
+
   function buildControls() {
     ctlLayer.innerHTML = '';
     nodes = {};
     layout.forEach(function (c) {
-      var n = c.type === 'stick' ? makeStick(c) : makeBtn(c);
+      var n = c.type === 'stick' ? makeStick(c) : (c.type === 'dpad' ? makeDpad(c) : makeBtn(c));
       nodes[c.id] = n;
       ctlLayer.appendChild(n);
       place(c);
@@ -1003,16 +1273,16 @@
   }
 
   function applyPadPrefs() {
-    ctlLayer.style.display = (prefs.gamepad || editing) ? 'block' : 'none';
+    ctlLayer.style.display = (padShown || editing) ? 'block' : 'none';
     ctlLayer.style.opacity = editing ? 1 : prefs.opacity;
-    if (!prefs.gamepad) applyDir({});
+    if (!padShown) applyDir({});
     applyCursorVis();
   }
   window.addEventListener('resize', function () { layout.forEach(place); });
   buildControls();
   applyPadPrefs();
 
-  /* ---------- mode atur tombol ---------- */
+  /* ---------- mode atur tombol (hanya di mode "bisa diatur") ---------- */
 
   var editBar = el('div', 'arp-editbar', 'arp-hit');
   var editHint = el('span', null, null, 'Geser tombol untuk memindah. Ukuran:');
@@ -1040,6 +1310,7 @@
   scaleIn.addEventListener('change', saveLayout);
 
   function enterEdit() {
+    if (prefs.controlMode !== 'custom') return;
     editing = true;
     applyDir({});
     root.classList.add('arp-editing');
@@ -1210,7 +1481,19 @@
   function renderPanel() {
     panel.innerHTML = '';
     panel.appendChild(el('div', null, 'arp-title', esc((prefs.title || 'GAME').toUpperCase())));
-    panel.appendChild(row('Atur posisi dan ukuran tombol', '', enterEdit));
+    // Posisi tombol hanya bisa diatur di mode "bisa diatur" (Pengaturan > Mode tombol)
+    if (prefs.controlMode === 'custom') panel.appendChild(row('Atur posisi dan ukuran tombol', '', enterEdit));
+    panel.appendChild(row('Tombol layar', padShown ? 'ON' : 'OFF', function () {
+      padShown = !padShown;
+      padTouched = true;
+      applyPadPrefs();
+      renderPanel();
+    }));
+    panel.appendChild(row('Mode hemat (30 FPS)', fpsCap === 30 ? 'ON' : 'OFF', function () {
+      fpsCap = fpsCap ? 0 : 30;
+      toast(fpsCap ? 'Mode hemat aktif: game lebih ringan' : 'Mode hemat mati');
+      renderPanel();
+    }));
     if (prefs.cheat !== false) {
       panel.appendChild(row('Cheat (mirip MTools)', '', function () { panel.style.display = 'none'; openCheat(); }));
     }
@@ -1372,7 +1655,10 @@
     return !!(window.$gameParty && window.$gameSwitches && window.$gameVariables && window.$gameActors && window.$dataSystem);
   }
   function openCheat() {
-    if (!gameReady()) { toast('Mulai game baru atau muat save dulu, baru cheat bisa dipakai'); return; }
+    // Tab Fix Crash boleh dibuka walau game belum siap, karena justru dipakai saat game macet
+    if (!gameReady()) {
+      chTab = 'fix';
+    }
     renderCheat();
     chModal.style.display = 'flex';
   }
@@ -1405,6 +1691,10 @@
     chBox.appendChild(tabs);
     chBox.appendChild(body);
     try {
+      if (chTab !== 'fix' && !gameReady()) {
+        body.appendChild(el('div', null, 'ch-sub', 'Mulai game baru atau muat save dulu, baru cheat bisa dipakai'));
+        return;
+      }
       ({ general: tabGeneral, items: tabItems, weapons: tabWeapons, armors: tabArmors,
         switches: tabSwitches, vars: tabVars, actors: tabActors, tp: tabTeleport,
         data: tabData, event: tabEvents, save: tabSave, console: tabConsole, fix: tabFix })[chTab](body);
@@ -2232,7 +2522,7 @@
     draw();
   }
 
-  /* ---------- akses cepat dan perbaikan crash ---------- */
+  /* ---------- diagnosa dan perbaikan crash ---------- */
 
   (function () {
     var c = [
@@ -2240,6 +2530,7 @@
       'background:rgba(28,18,20,.97);border:2px solid #e53935;border-radius:14px;padding:12px;color:#fff;display:none;z-index:6}',
       '.arp-crash .t{color:#ff6b6b;font-weight:700;font-size:14px;margin-bottom:6px}',
       '.arp-crash .m{font-family:monospace;font-size:11px;color:#ffb4ab;word-break:break-all;max-height:64px;overflow:auto;margin-bottom:8px;touch-action:pan-y}',
+      '.arp-crash .d{color:#ffe0dc;font-size:12px;line-height:1.45;margin-bottom:8px;max-height:96px;overflow:auto;touch-action:pan-y}',
       '.arp-crash .a{display:flex;flex-wrap:wrap;gap:6px}',
       '.arp-crash button{padding:8px 12px;border-radius:8px;border:0;background:#2a3442;color:#fff;font-size:12px}',
       '.arp-crash button.pri{background:#e53935;font-weight:700}'
@@ -2249,7 +2540,108 @@
     document.head.appendChild(s4);
   })();
 
-  var lastCrash = '';
+  var fixTries = 0;
+  var RELOAD_KEY = 'arpAutoReload';
+
+  function sceneName() {
+    try {
+      var s = window.SceneManager && SceneManager._scene;
+      return (s && s.constructor && s.constructor.name) || '';
+    } catch (e) { return ''; }
+  }
+
+  // Kenali jenis error dari teksnya
+  function classifyCrash(text) {
+    var t = String(text || '');
+    if (/WebGL context lost|context lost/i.test(t)) return { kind: 'gpu' };
+    var m = /\b(require|process|nw|Buffer|global|module|exports|__dirname|__filename)\b is not defined/.exec(t);
+    if (m) return { kind: 'node', what: m[1] };
+    if (/Failed to load|Loading Error|ERR_FILE_NOT_FOUND|NetworkError|Failed to execute 'send'/i.test(t)) return { kind: 'file' };
+    if (/Cannot read propert|Cannot set propert|is not a function|of (undefined|null)/i.test(t)) return { kind: 'state' };
+    return { kind: 'other' };
+  }
+  function diagnosisLines(c) {
+    if (c.kind === 'node') {
+      return [T('Plugin game memanggil fitur PC: ') + c.what, T('Fitur itu ditiru oleh app. Memuat ulang game membuat tiruannya aktif sejak awal.')];
+    }
+    if (c.kind === 'gpu') return [T('Grafis HP berhenti (memori grafis habis atau driver bermasalah). Tutup aplikasi lain lalu muat ulang game.')];
+    if (c.kind === 'file') return [T('Ada file game yang tidak bisa dimuat. Cek folder game, atau tambahkan ulang game ini.')];
+    if (c.kind === 'state') return [T('Data game sedang tidak konsisten (biasanya dari event atau save). Kembali ke peta atau Title biasanya membantu.')];
+    return [T('Penyebab belum dikenali. Coba perbaikan otomatis, lalu salin laporan kalau masih error.')];
+  }
+
+  function recentlyReloaded() {
+    try { var v = Number(sessionStorage.getItem(RELOAD_KEY) || 0); return !!v && Date.now() - v < 60000; } catch (e) { return false; }
+  }
+  // Muat ulang halaman game. Kalau shim belum aktif sejak awal, minta native memuat dengan shim di depan.
+  function reloadGame() {
+    try { sessionStorage.setItem(RELOAD_KEY, String(Date.now())); } catch (e) {}
+    var info = window.__arpShimInfo;
+    var early = !!(info && info.readyState === 'loading');
+    if (!early) { try { if (N.reloadWithShim) { N.reloadWithShim(); return; } } catch (e) {} }
+    location.reload();
+  }
+  var autoReloadTimer = null;
+  function autoReloadSoon() {
+    if (autoReloadTimer || recentlyReloaded()) return;
+    toast('Memuat ulang game dengan perbaikan...');
+    autoReloadTimer = setTimeout(reloadGame, 1200);
+  }
+
+  // Info grafis HP. Dibaca dari canvas game yang sudah ada supaya tidak membuat konteks WebGL baru.
+  function glInfo() {
+    try {
+      var cv = document.getElementById('GameCanvas') || document.getElementById('gameCanvas') || document.querySelector('canvas');
+      var gl = null, own = false, kinds = ['webgl', 'webgl2', 'experimental-webgl'];
+      for (var i = 0; cv && i < kinds.length && !gl; i++) { try { gl = cv.getContext(kinds[i]); } catch (e) {} }
+      if (!gl) {
+        // game memakai canvas 2D atau belum ada canvas: pakai konteks sementara lalu langsung dilepas
+        var tmp = document.createElement('canvas');
+        gl = tmp.getContext('webgl') || tmp.getContext('experimental-webgl');
+        own = true;
+      }
+      if (!gl) return 'tidak ada WebGL';
+      var ext = gl.getExtension('WEBGL_debug_renderer_info');
+      var r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+      var attrs = gl.getContextAttributes ? gl.getContextAttributes() : null;
+      var out = String(r) + ', maxTexture=' + gl.getParameter(gl.MAX_TEXTURE_SIZE) +
+        ', stencil=' + !!(attrs && attrs.stencil) + ', lost=' + !!(gl.isContextLost && gl.isContextLost());
+      if (own) { var lose = gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); }
+      return out;
+    } catch (e) { return 'gagal dibaca: ' + e; }
+  }
+
+  // Laporan yang bisa disalin lalu dikirim lewat Lapor Bug
+  function buildReport() {
+    var L = [];
+    L.push('ArupijiPlay game report');
+    L.push('Game: ' + (prefs.title || ''));
+    var ver = '';
+    try { ver = window.Utils && Utils.RPGMAKER_NAME ? Utils.RPGMAKER_NAME + ' ' + (Utils.RPGMAKER_VERSION || '') : ''; } catch (e) {}
+    L.push('Engine: ' + (isRM ? (ver || 'RPG Maker') : 'HTML'));
+    L.push('Scene: ' + (sceneName() || '-'));
+    L.push('Control mode: ' + prefs.controlMode + ', cursor: ' + !!prefs.cursor + ', pad: ' + padShown);
+    L.push('Shim: ' + JSON.stringify(window.__arpShimInfo || null));
+    var rt = '';
+    try { rt = window.Graphics ? String(Graphics._rendererType || '') + (Graphics.isWebGL && Graphics.isWebGL() ? ' (webgl)' : ' (canvas)') : ''; } catch (e) {}
+    L.push('Renderer: ' + (rt || '-'));
+    L.push('GL: ' + glInfo());
+    L.push('Perf: tier=' + perf.tier + ', fpsCap=' + fpsCap + ', cacheMpx=' + perf.cacheMpx + ', ram=' + (perf.ramMb || '?') + ' MB');
+    L.push('Screen: ' + window.innerWidth + 'x' + window.innerHeight + ' @' + (window.devicePixelRatio || 1) + ', memory: ' + (navigator.deviceMemory || '?') + ' GB');
+    L.push('Boot age: ' + Math.round((Date.now() - BOOT_T0) / 1000) + 's');
+    L.push('UA: ' + navigator.userAgent);
+    L.push('Last crash: ' + (lastCrash || '-'));
+    L.push('Errors:');
+    jsErrors.slice(0, 8).forEach(function (m) { L.push('- ' + m); });
+    try {
+      var names = ($plugins || []).filter(function (p) { return p && p.status; }).map(function (p) { return p.name; });
+      if (names.length) L.push('Plugins: ' + names.join(', '));
+    } catch (e) {}
+    return L.join('\n');
+  }
+  function copyReport() {
+    try { N.copyText(buildReport()); toast('Laporan disalin, kirim lewat Lapor Bug'); } catch (e) {}
+  }
 
   function eraseErrorUI() {
     try { if (window.Graphics && Graphics.eraseError) Graphics.eraseError(); } catch (e) {}
@@ -2281,13 +2673,42 @@
     } catch (e) { nlog('E', 'Kembali ke peta: ' + e); }
     return false;
   }
+
+  // Perbaikan pintar: pilih langkah sesuai jenis error. Kalau cara lembut gagal, muat ulang game.
   function autoFix() {
+    fixTries++;
+    var c = classifyCrash(lastCrash);
     eraseErrorUI();
     clearStuckState();
     resumeLoop();
+
+    // Fitur PC yang dipanggil plugin: layar error dihapus saja tidak cukup, plugin harus dijalankan ulang
+    if (c.kind === 'node') {
+      if (!recentlyReloaded()) {
+        toast('Memuat ulang game dengan perbaikan...');
+        setTimeout(reloadGame, 400);
+      } else {
+        toast('Masih error setelah dimuat ulang. Salin laporan lalu kirim lewat Lapor Bug');
+      }
+      return;
+    }
+
+    // Grafis berhenti: tidak ada yang bisa dibereskan dari dalam game, muat ulang saja
+    if (c.kind === 'gpu') {
+      if (!recentlyReloaded()) { toast('Memuat ulang game...'); setTimeout(reloadGame, 400); }
+      else toast('Masih error setelah dimuat ulang. Salin laporan lalu kirim lewat Lapor Bug');
+      return;
+    }
+
     var done = backToMap();
     if (!done) {
       try { if (window.Scene_Title) { SceneManager.goto(Scene_Title); done = true; } } catch (e) { nlog('E', 'Fix crash: ' + e); }
+    }
+    // percobaan kedua dan seterusnya: muat ulang game sebagai langkah terakhir
+    if ((!done || fixTries >= 2) && !recentlyReloaded()) {
+      toast('Memuat ulang game...');
+      setTimeout(reloadGame, 400);
+      return;
     }
     crashCard.style.display = 'none';
     chModal.style.display = 'none';
@@ -2323,9 +2744,11 @@
     crashCard.innerHTML = '';
     crashCard.appendChild(el('div', null, 't', 'Game mengalami crash'));
     crashCard.appendChild(el('div', null, 'm', esc(String(msg).slice(0, 220))));
+    crashCard.appendChild(el('div', null, 'd', diagnosisLines(classifyCrash(msg)).map(esc).join('<br>')));
     var acts = el('div', null, 'a');
-    [crashBtn('Perbaiki sekarang', autoFix, 'pri'), crashBtn('Muat save terakhir', loadLastSave),
-      crashBtn('Kembali ke Title', toTitle), crashBtn('Abaikan', function () { crashCard.style.display = 'none'; })
+    [crashBtn('Perbaiki sekarang', autoFix, 'pri'), crashBtn('Muat ulang game', reloadGame),
+      crashBtn('Muat save terakhir', loadLastSave), crashBtn('Kembali ke Title', toTitle),
+      crashBtn('Salin laporan', copyReport), crashBtn('Abaikan', function () { crashCard.style.display = 'none'; })
     ].forEach(function (b) { acts.appendChild(b); });
     crashCard.appendChild(acts);
     crashCard.style.display = 'block';
@@ -2348,6 +2771,80 @@
   }
   hookCrash();
 
+  /* ---------- pemantau layar hitam ---------- */
+
+  // Kalau game RPG Maker belum keluar dari Scene_Boot setelah 15 detik, tampilkan penyebab yang terlihat
+  // dan beberapa tombol bantuan, supaya pengguna tidak hanya menatap layar hitam.
+  var bootCard = el('div', 'arp-boot', 'arp-crash arp-hit');
+  root.appendChild(bootCard);
+  var bootShown = false, bootDone = false;
+
+  function bootDiagnosis() {
+    var lines = [];
+    var err = jsErrors[0] || '';
+    var c = classifyCrash(err);
+    if (err) lines.push(T('Error terakhir: ') + String(err).slice(0, 160));
+    if (c.kind !== 'other') lines = lines.concat(diagnosisLines(c));
+    try {
+      var DM = window.DataManager;
+      if (DM && DM.isDatabaseLoaded && !DM.isDatabaseLoaded()) {
+        var miss = ['$dataSystem', '$dataActors', '$dataItems', '$dataSkills', '$dataMapInfos'].filter(function (n) { return !window[n]; });
+        if (miss.length) lines.push(T('Data game belum selesai dimuat: ') + miss.join(', '));
+        if (DM._errorUrl) lines.push(T('File bermasalah: ') + String(DM._errorUrl).split('/').slice(-2).join('/'));
+      } else if (window.ImageManager && ImageManager.isReady && !ImageManager.isReady()) {
+        lines.push(T('Gambar masih dimuat. Game besar bisa lama di HP.'));
+      }
+    } catch (e) {}
+    if (!err && !lines.length) lines.push(T('Tidak ada error JavaScript. Game mungkin masih memuat file besar.'));
+    return lines;
+  }
+  function forceContinue() {
+    var SM = window.StorageManager;
+    try { if (SM) SM._forageKeysUpdated = true; } catch (e) {}
+    clearStuckState();
+    resumeLoop();
+    toast('Layar error dihapus, game dilanjutkan');
+  }
+  function showBootCard() {
+    bootCard.innerHTML = '';
+    bootCard.appendChild(el('div', null, 't', 'Game belum mulai'));
+    bootCard.appendChild(el('div', null, 'd', bootDiagnosis().map(esc).join('<br>')));
+    var acts = el('div', null, 'a');
+    [crashBtn('Muat ulang game', reloadGame, 'pri'), crashBtn('Paksa lanjut', forceContinue),
+      crashBtn('Salin laporan', copyReport), crashBtn('Tutup', function () { bootCard.style.display = 'none'; })
+    ].forEach(function (b) { acts.appendChild(b); });
+    bootCard.appendChild(acts);
+    bootCard.style.display = 'block';
+  }
+
+  setInterval(function () {
+    var age = Date.now() - BOOT_T0;
+    // MZ menunggu daftar kunci localforage sebelum mulai. Save kita memakai file, jadi daftar itu tidak
+    // dibutuhkan. Kalau macet lebih dari 5 detik, anggap selesai supaya game tidak menggantung.
+    try {
+      var SM = window.StorageManager;
+      if (age > 5000 && SM && SM.forageKeysUpdated && !SM.forageKeysUpdated()) SM._forageKeysUpdated = true;
+    } catch (e) {}
+    if (bootDone || !isRM) return;
+    var sn = sceneName();
+    if (sn && sn !== 'Scene_Boot') {
+      bootDone = true;
+      bootCard.style.display = 'none';
+      return;
+    }
+    if (age > 15000 && !bootShown) { bootShown = true; showBootCard(); }
+  }, 1000);
+
+  // Grafis HP berhenti di tengah jalan (memori grafis habis atau driver bermasalah)
+  document.addEventListener('webglcontextlost', function () {
+    lastCrash = 'WebGL context lost';
+    nlog('E', 'WebGL context lost');
+    showCrashCard(lastCrash);
+  }, true);
+
+  // untuk uji dan konsol
+  window.__arpDiag = { classify: classifyCrash, report: buildReport };
+
   function openScene(kind) {
     try {
       var battle = window.$gameParty && $gameParty.inBattle();
@@ -2368,10 +2865,13 @@
     if (lastCrash) {
       section(body, 'ERROR TERAKHIR');
       body.appendChild(el('div', null, 'ch-log', '<div class="bad">' + esc(lastCrash) + '</div>'));
+      section(body, 'DIAGNOSA');
+      body.appendChild(el('div', null, 'ch-note', diagnosisLines(classifyCrash(lastCrash)).map(esc).join('<br>')));
     }
     section(body, 'PERBAIKI');
     var a = el('div', null, 'ch-acts');
     a.appendChild(mkBtn('Perbaiki otomatis', autoFix, 'on'));
+    a.appendChild(mkBtn('Muat ulang game', reloadGame));
     a.appendChild(mkBtn('Lanjutkan game (hapus layar error)', function () {
       eraseErrorUI(); resumeLoop(); crashCard.style.display = 'none'; toast('Layar error dihapus, game dilanjutkan');
     }));
@@ -2381,6 +2881,7 @@
       if (backToMap()) { chModal.style.display = 'none'; toast('Kembali ke peta'); } else toast('Peta tidak tersedia, pakai Kembali ke Title');
     }));
     a.appendChild(mkBtn('Muat save terakhir', loadLastSave));
+    a.appendChild(mkBtn('Salin laporan', copyReport));
     a.appendChild(mkBtn('Kembali ke Title', toTitle, 'del'));
     body.appendChild(a);
   }

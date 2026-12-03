@@ -39,10 +39,11 @@ Future<void> main() async {
 
 ThemeData buildTheme(Brightness b) {
   final dark = b == Brightness.dark;
-  final bg = dark ? const Color(0xFF14181F) : const Color(0xFFF3F6FA);
-  final panel = dark ? const Color(0xFF1E2530) : Colors.white;
+  final bg = dark ? const Color(0xFF12161D) : const Color(0xFFF2F5FA);
+  final panel = dark ? const Color(0xFF1C222C) : Colors.white;
   final accent = dark ? const Color(0xFF5BB8F0) : const Color(0xFF1B7FBF);
   const orange = Color(0xFFF2A65A);
+  final fg = dark ? Colors.white : const Color(0xFF14181F);
 
   final scheme = dark
       ? ColorScheme.dark(primary: accent, secondary: orange, surface: panel)
@@ -57,11 +58,25 @@ ThemeData buildTheme(Brightness b) {
       backgroundColor: bg,
       elevation: 0,
       scrolledUnderElevation: 0,
-      foregroundColor: dark ? Colors.white : const Color(0xFF14181F),
+      foregroundColor: fg,
+      titleTextStyle: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: fg),
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: panel,
       indicatorColor: accent.withAlpha(dark ? 60 : 45),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: const StadiumBorder(),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
     ),
   );
 }

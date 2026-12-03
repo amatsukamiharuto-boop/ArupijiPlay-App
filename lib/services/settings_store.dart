@@ -20,6 +20,18 @@ class SettingsStore extends ChangeNotifier {
   bool get gamepad => _p.getBool('gamepad') ?? true;
   double get opacity => _p.getDouble('opacity') ?? 0.55;
 
+  /// fixed = tombol di posisi standar tanpa menu edit, custom = posisi dan ukuran tiap tombol bisa diatur.
+  String get controlMode => _p.getString('controlMode') == 'custom' ? 'custom' : 'fixed';
+
+  /// true setelah pengguna selesai atau melewati panduan awal
+  bool get onboardingDone => _p.getBool('onboardingDone') ?? false;
+
+  /// auto = menyesuaikan RAM HP, full = performa penuh, saver = hemat (30 FPS, cache gambar kecil)
+  String get perfMode {
+    final v = _p.getString('perfMode');
+    return (v == 'full' || v == 'saver') ? v! : 'auto';
+  }
+
   /// Cheat, kursor, FPS, bahasa, dan ukuran tombol
   bool get cheat => _p.getBool('cheat') ?? true;
   bool get cursorMode => _p.getBool('cursorMode') ?? false;
@@ -72,6 +84,21 @@ class SettingsStore extends ChangeNotifier {
 
   Future<void> setOpacity(double v) async {
     await _p.setDouble('opacity', v);
+    notifyListeners();
+  }
+
+  Future<void> setControlMode(String v) async {
+    await _p.setString('controlMode', v == 'custom' ? 'custom' : 'fixed');
+    notifyListeners();
+  }
+
+  Future<void> setOnboardingDone(bool v) async {
+    await _p.setBool('onboardingDone', v);
+    notifyListeners();
+  }
+
+  Future<void> setPerfMode(String v) async {
+    await _p.setString('perfMode', (v == 'full' || v == 'saver') ? v : 'auto');
     notifyListeners();
   }
 

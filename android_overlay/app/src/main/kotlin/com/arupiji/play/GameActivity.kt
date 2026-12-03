@@ -1,6 +1,7 @@
 package com.arupiji.play
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Context
 import android.content.SharedPreferences
@@ -25,12 +26,14 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -41,6 +44,10 @@ class GameActivity : Activity() {
     private lateinit var translator: Translator
     private lateinit var injectJs: String
     private val io = Executors.newFixedThreadPool(2)
+
+    // shim.js dipasang sebelum skrip game jalan, savefix.js dijalankan setelah inject.js
+    private var shimJs = ""
+    private var saveFixJs = ""
 
     private var gameId = ""
     private var gameTitle = ""
@@ -53,6 +60,8 @@ class GameActivity : Activity() {
     private var defFps = false
     private var defBtnScale = 1f
     private var appLang = "id"
+    private var controlMode = "fixed"
+    private var perfMode = "auto"
     private var hasKey = false
     private var debug = false
     private var gamePath = ""
@@ -97,6 +106,44 @@ class GameActivity : Activity() {
         ErrorDialog.show(this, "Game gagal dibuka", Log.getStackTraceString(e)) { finish() }
     }
 
+    private fun flutterPref(key: String): String? = try {
+        getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE).getString("flutter.$key", null)
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Profil performa sesuai RAM HP. Mode Otomatis: RAM sampai sekitar 3 GB (HP 2 GB dan 3 GB) = hemat,
+     * sampai sekitar 5 GB (HP 4 GB) = menengah, di atasnya = penuh. totalMem selalu sedikit di bawah
+     * label di kotak HP (HP "2 GB" biasanya terbaca 1,8 GB).
+     */
+    private fun perfProfile(): JSONObject {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        val ramMb = (info.totalMem / (1024 * 1024)).toInt()
+        val tier = when (perfMode) {
+            "full" -> "high"
+            "saver" -> "low"
+            else -> when {
+                am.isLowRamDevice || ramMb <= 3300 -> "low"
+                ramMb <= 5000 -> "mid"
+                else -> "high"
+            }
+        }
+        return JSONObject()
+            .put("tier", tier)
+            .put("fpsCap", if (tier == "low") 30 else 0)
+            .put("cacheMpx", when (tier) { "low" -> 3; "mid" -> 6; else -> 0 })
+            .put("ramMb", ramMb)
+    }
+
+    private fun readAsset(name: String): String = try {
+        assets.open(name).bufferedReader().use { it.readText() }
+    } catch (_: Exception) {
+        ""
+    }
+
     private fun initGame() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= 28) {
@@ -118,6 +165,9 @@ class GameActivity : Activity() {
         defFps = intent.getBooleanExtra("fps", false)
         defBtnScale = intent.getFloatExtra("btnScale", 1f)
         appLang = intent.getStringExtra("appLang") ?: "id"
+        // Mode tombol dan performa dibaca dari pengaturan app (Flutter menyimpannya di FlutterSharedPreferences)
+        controlMode = if ((intent.getStringExtra("controlMode") ?: flutterPref("controlMode")) == "custom") "custom" else "fixed"
+        perfMode = (intent.getStringExtra("perfMode") ?: flutterPref("perfMode")) ?: "auto"
         if (intent.getBooleanExtra("resetControls", false)) {
             getSharedPreferences("controls", Context.MODE_PRIVATE).edit().remove("layout").apply()
         }
@@ -135,6 +185,8 @@ class GameActivity : Activity() {
         gp = getSharedPreferences("game_$gameId", Context.MODE_PRIVATE)
         translator = Translator(gameId, cfg, TranslationStoreHolder.get(applicationContext))
         injectJs = assets.open("arupiji/inject.js").bufferedReader().use { it.readText() }
+        shimJs = readAsset("arupiji/shim.js")
+        saveFixJs = readAsset("arupiji/savefix.js")
 
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
@@ -162,6 +214,60 @@ class GameActivity : Activity() {
         web.loadUrl(Uri.fromFile(index).toString())
     }
 
+    // ------------------------------------------------- shim sebelum skrip game
+
+    /**
+     * Plugin game sering memanggil require('fs') dan sejenisnya langsung saat dimuat. Kalau shim baru
+     * dipasang setelah halaman selesai dimuat (seperti inject.js), error "require is not defined"
+     * sudah terjadi. Jadi shim disisipkan ke index.html (sebelum tag script pertama) dan ke js/main.js
+     * lewat shouldInterceptRequest. Shim aman dijalankan dua kali.
+     */
+    private fun interceptEarly(request: WebResourceRequest): WebResourceResponse? {
+        if (shimJs.isEmpty() || request.method != "GET") return null
+        val uri = request.url
+        if (uri.scheme != "file") return null
+        val path = uri.path ?: return null
+        val root = File(gamePath)
+        val isIndex = path == File(root, "index.html").path
+        val isMain = path == File(root, "js/main.js").path
+        if (!isIndex && !isMain) return null
+        return try {
+            val src = File(path)
+            if (!src.isFile) return null
+            val bytes = src.readBytes()
+            if (isIndex) {
+                val out = shimIntoHtml(bytes) ?: return null
+                WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(out))
+            } else {
+                WebResourceResponse("application/javascript", "UTF-8", ByteArrayInputStream(shimIntoScript(bytes)))
+            }
+        } catch (e: Throwable) {
+            DebugLog.add(applicationContext, "W", "Shim", "Gagal menyisipkan shim: ${e.message}")
+            null
+        }
+    }
+
+    /** Sisipkan sebelum tag script pertama. Dikerjakan di level byte supaya isi file tidak berubah. */
+    private fun shimIntoHtml(bytes: ByteArray): ByteArray? {
+        if (shimJs.contains("</script", ignoreCase = true)) return null
+        val text = String(bytes, Charsets.ISO_8859_1)
+        val m = Regex("<script", RegexOption.IGNORE_CASE).find(text)
+            ?: Regex("</head>", RegexOption.IGNORE_CASE).find(text)
+            ?: return null
+        val at = m.range.first
+        val tag = "<script>\n$shimJs\n</script>\n".toByteArray(Charsets.UTF_8)
+        return bytes.copyOfRange(0, at) + tag + bytes.copyOfRange(at, bytes.size)
+    }
+
+    private fun shimIntoScript(bytes: ByteArray): ByteArray {
+        // BOM di tengah file bikin syntax error, jadi dibuang
+        val hasBom = bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        val start = if (hasBom) 3 else 0
+        return "$shimJs\n;\n".toByteArray(Charsets.UTF_8) + bytes.copyOfRange(start, bytes.size)
+    }
+
+    // ------------------------------------------------------------- lokasi file
+
     /** Nama stabil untuk folder save (tidak berubah walau game ditambahkan ulang atau diganti judul). */
     private fun stableGameName(): String {
         var t = ""
@@ -186,7 +292,12 @@ class GameActivity : Activity() {
         if (inApp && GameImporter.hasAllFilesAccess(this)) {
             try {
                 val shared = File(Environment.getExternalStorageDirectory(), "ArupijiPlay/saves/" + stableGameName())
-                if (shared.exists() || shared.mkdirs()) dir = shared
+                if (shared.exists() || shared.mkdirs()) {
+                    dir = shared
+                    // Save yang sudah ada di folder game (ikut tersalin dari folder asli, atau dibuat sebelum izin
+                    // diberikan) dipindahkan ke folder bersama, kalau tidak slotnya terlihat kosong.
+                    mergeSaves(local, shared)
+                }
             } catch (_: Exception) {
             }
         }
@@ -194,7 +305,44 @@ class GameActivity : Activity() {
         dir
     }
 
+    /** Salin file save dari [from] ke [to]. Yang sudah ada di tujuan tidak ditimpa. */
+    private fun mergeSaves(from: File, to: File) {
+        if (from.canonicalPath == to.canonicalPath) return
+        from.listFiles()?.forEach { f ->
+            if (!f.isFile || f.name.endsWith(".tmp")) return@forEach
+            val dst = File(to, f.name)
+            if (!dst.exists() || dst.length() == 0L) {
+                try {
+                    f.copyTo(dst, true)
+                    DebugLog.add(applicationContext, "W", "Save", "Save dipindah ke folder bersama: ${f.name}")
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private fun saveFile(name: String) = File(saveDir, File(name).name)
+
+    /**
+     * Akses file untuk skrip game (shim.js). Hanya boleh di dalam folder game dan folder save,
+     * supaya game tidak bisa membaca atau menulis di tempat lain di HP.
+     */
+    private fun safeFile(path: String, write: Boolean): File? {
+        if (path.isBlank() || !path.startsWith("/")) return null
+        return try {
+            val f = File(path).canonicalFile
+            val roots = listOf(File(gamePath).canonicalFile, saveDir.canonicalFile)
+            val inside = roots.any { r -> f.path.startsWith(r.path + File.separator) }
+            val isRoot = roots.any { r -> f.path == r.path }
+            when {
+                inside -> f
+                isRoot && !write -> f
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     /** Folder ekspor save: Android/data/<app>/files/saves/<judul game> */
     private fun exportDir(): File {
@@ -269,11 +417,25 @@ class GameActivity : Activity() {
             WebView.setWebContentsDebuggingEnabled(true)
         }
 
+        // Di HP RAM kecil sistem sering mematikan proses grafis WebView lebih dulu. Minta dipertahankan.
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            } catch (_: Throwable) {
+            }
+        }
+
         web.addJavascriptInterface(Bridge(), "ArupijiNative")
 
         web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                interceptEarly(request) ?: super.shouldInterceptRequest(view, request)
+
             override fun onPageFinished(view: WebView, url: String?) {
+                // Cadangan kalau penyisipan awal tidak jalan. Aman dijalankan dua kali.
+                if (shimJs.isNotEmpty()) view.evaluateJavascript(shimJs, null)
                 view.evaluateJavascript(injectJs, null)
+                if (saveFixJs.isNotEmpty()) view.evaluateJavascript(saveFixJs, null)
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -286,7 +448,14 @@ class GameActivity : Activity() {
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                finish()
+                val crashed = detail.didCrash()
+                DebugLog.add(applicationContext, "E", "WebView", "Proses grafis berhenti, crash=$crashed")
+                val msg = if (crashed) {
+                    "Mesin tampilan game berhenti mendadak. Coba buka lagi, dan kalau terulang pakai Mode performa Hemat di Pengaturan."
+                } else {
+                    "Game ditutup karena memori HP habis. Tutup aplikasi lain, lalu buka lagi. Di Pengaturan, pakai Mode performa Hemat supaya lebih ringan."
+                }
+                ErrorDialog.show(this@GameActivity, "Game berhenti", msg) { finish() }
                 return true
             }
         }
@@ -322,6 +491,8 @@ class GameActivity : Activity() {
             .put("fps", defFps)
             .put("btnScale", defBtnScale.toDouble())
             .put("appLang", appLang)
+            .put("controlMode", controlMode)
+            .put("perf", perfProfile())
             .put("hasKey", hasKey)
             .put("lang", lang)
             .put("title", gameTitle)
@@ -391,6 +562,75 @@ class GameActivity : Activity() {
 
         @JavascriptInterface
         fun saveDirPath(): String = saveDir.absolutePath
+
+        // ---- akses file untuk shim.js (require('fs')), dibatasi di folder game dan folder save ----
+
+        @JavascriptInterface
+        fun fsStat(path: String): String = try {
+            val f = safeFile(path, false)
+            if (f == null || !f.exists()) {
+                "{\"e\":false}"
+            } else {
+                "{\"e\":true,\"d\":${f.isDirectory},\"s\":${if (f.isFile) f.length() else 0},\"m\":${f.lastModified()}}"
+            }
+        } catch (_: Exception) {
+            "{\"e\":false}"
+        }
+
+        @JavascriptInterface
+        fun fsList(path: String): String = try {
+            val arr = JSONArray()
+            safeFile(path, false)?.listFiles()?.sortedBy { it.name }?.forEach { arr.put(it.name) }
+            arr.toString()
+        } catch (_: Exception) {
+            "[]"
+        }
+
+        @JavascriptInterface
+        fun fsWrite(path: String, data: String, base64: Boolean, append: Boolean): Boolean = try {
+            val f = safeFile(path, true) ?: throw SecurityException("path ditolak: $path")
+            f.parentFile?.mkdirs()
+            val bytes = if (base64) Base64.decode(data, Base64.DEFAULT) else data.toByteArray(Charsets.UTF_8)
+            if (append) f.appendBytes(bytes) else f.writeBytes(bytes)
+            true
+        } catch (e: Exception) {
+            DebugLog.add(applicationContext, "W", "Fs", "tulis ditolak: ${e.message}")
+            false
+        }
+
+        @JavascriptInterface
+        fun fsMkdir(path: String): Boolean = try {
+            val f = safeFile(path, true)
+            f != null && (f.isDirectory || f.mkdirs())
+        } catch (_: Exception) {
+            false
+        }
+
+        @JavascriptInterface
+        fun fsRemove(path: String, recursive: Boolean): Boolean = try {
+            val f = safeFile(path, true)
+            when {
+                f == null || !f.exists() -> false
+                recursive -> f.deleteRecursively()
+                else -> f.delete()
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        @JavascriptInterface
+        fun fsRename(from: String, to: String): Boolean = try {
+            val a = safeFile(from, true)
+            val b = safeFile(to, true)
+            if (a == null || b == null || !a.exists()) {
+                false
+            } else {
+                b.parentFile?.mkdirs()
+                a.renameTo(b) || run { a.copyRecursively(b, true) && a.deleteRecursively() }
+            }
+        } catch (_: Exception) {
+            false
+        }
 
         @JavascriptInterface
         fun savePatch(json: String): Boolean = try {
@@ -512,6 +752,31 @@ class GameActivity : Activity() {
         fun exitGame() {
             runOnUiThread { finish() }
         }
+
+        /**
+         * Muat ulang game dengan shim di depan semua skrip. Dipakai tombol "Perbaiki sekarang" kalau
+         * penyisipan awal lewat shouldInterceptRequest tidak jalan di HP ini.
+         */
+        @JavascriptInterface
+        fun reloadWithShim() {
+            runOnUiThread {
+                try {
+                    val index = File(gamePath, "index.html")
+                    val patched = shimIntoHtml(index.readBytes())
+                    if (patched == null) {
+                        web.reload()
+                    } else {
+                        web.loadDataWithBaseURL(
+                            Uri.fromFile(index).toString(), String(patched, Charsets.UTF_8),
+                            "text/html", "UTF-8", null
+                        )
+                    }
+                } catch (e: Throwable) {
+                    DebugLog.add(applicationContext, "W", "Shim", "reloadWithShim gagal: ${e.message}")
+                    try { web.reload() } catch (_: Throwable) { }
+                }
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -537,6 +802,14 @@ class GameActivity : Activity() {
             }
         } catch (e: Throwable) {
             Log.w("ArupijiGame", "Mode layar penuh gagal: ${e.message}")
+        }
+    }
+
+    // Android minta app melepas memori (level 10 ke atas = memori mulai habis)
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::web.isInitialized && level >= 10) {
+            web.evaluateJavascript("window.__arpTrim&&window.__arpTrim($level)", null)
         }
     }
 

@@ -1,7 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../services/library_store.dart';
+import '../services/settings_store.dart';
 import 'home_shell.dart';
+import 'onboarding_screen.dart';
 
 /// Animasi pembuka: logo muncul membesar pelan, lalu bar kecil mengisi sebelum masuk ke pustaka.
+/// Pengguna baru melihat panduan awal sekali. Yang sudah punya game langsung masuk ke pustaka.
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
   @override
@@ -20,9 +26,11 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
   void _next() {
     if (!mounted) return;
+    final seen = context.read<SettingsStore>().onboardingDone || context.read<LibraryStore>().games.isNotEmpty;
+    final Widget target = seen ? const HomeShell() : const OnboardingScreen();
     Navigator.of(context).pushReplacement(PageRouteBuilder<void>(
       transitionDuration: const Duration(milliseconds: 500),
-      pageBuilder: (_, __, ___) => const HomeShell(),
+      pageBuilder: (_, __, ___) => target,
       transitionsBuilder: (_, anim, __, child) => FadeTransition(opacity: anim, child: child),
     ));
   }
