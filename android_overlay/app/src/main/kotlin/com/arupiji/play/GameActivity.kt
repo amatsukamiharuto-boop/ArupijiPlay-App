@@ -165,6 +165,7 @@ class GameActivity : Activity() {
         defFps = intent.getBooleanExtra("fps", false)
         defBtnScale = intent.getFloatExtra("btnScale", 1f)
         appLang = intent.getStringExtra("appLang") ?: "id"
+        L.en = appLang == "en"
         // Mode tombol dan performa dibaca dari pengaturan app (Flutter menyimpannya di FlutterSharedPreferences)
         controlMode = if ((intent.getStringExtra("controlMode") ?: flutterPref("controlMode")) == "custom") "custom" else "fixed"
         perfMode = (intent.getStringExtra("perfMode") ?: flutterPref("perfMode")) ?: "auto"
@@ -199,8 +200,8 @@ class GameActivity : Activity() {
         val index = File(path, "index.html")
         if (!index.exists()) {
             AlertDialog.Builder(this)
-                .setMessage("File game tidak ditemukan. Coba tambahkan ulang game ini.")
-                .setPositiveButton("Tutup") { _, _ -> finish() }
+                .setMessage(L.t("File game tidak ditemukan. Coba tambahkan ulang game ini.", "Game files not found. Try adding this game again."))
+                .setPositiveButton(L.t("Tutup", "Close")) { _, _ -> finish() }
                 .setCancelable(false)
                 .show()
             return
@@ -821,9 +822,9 @@ class GameActivity : Activity() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
         AlertDialog.Builder(this)
-            .setMessage("Keluar dari game? Progres yang belum disimpan akan hilang.")
-            .setPositiveButton("Keluar") { _, _ -> finish() }
-            .setNegativeButton("Lanjut main", null)
+            .setMessage(L.t("Keluar dari game? Progres yang belum disimpan akan hilang.", "Exit the game? Progress that is not saved will be lost."))
+            .setPositiveButton(L.t("Keluar", "Exit")) { _, _ -> finish() }
+            .setNegativeButton(L.t("Lanjut main", "Keep playing"), null)
             .show()
     }
 

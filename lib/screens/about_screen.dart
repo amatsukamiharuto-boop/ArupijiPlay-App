@@ -7,6 +7,7 @@ import '../config/app_info.dart';
 import '../services/i18n.dart';
 import '../services/settings_store.dart';
 import 'onboarding_screen.dart';
+import 'splash_screen.dart';
 
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
@@ -130,6 +131,12 @@ class AboutScreen extends StatelessWidget {
                     MaterialPageRoute<void>(builder: (_) => const OnboardingScreen(replay: true))),
                 icon: const Icon(Icons.help_outline, size: 18),
                 label: Text(context.t('Lihat panduan', 'View guide')),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context)
+                    .push(MaterialPageRoute<void>(builder: (_) => const SplashScreen(replay: true))),
+                icon: const Icon(Icons.play_circle_outline, size: 18),
+                label: Text(context.t('Putar ulang animasi pembuka', 'Replay opening animation')),
               ),
               OutlinedButton.icon(
                 onPressed: () => _openReport(context),

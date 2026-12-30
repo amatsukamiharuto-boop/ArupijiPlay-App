@@ -1,15 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../config/app_info.dart';
 import '../config/features.dart';
 import '../config/translate_config.dart';
-import '../models/game.dart';
 import '../services/i18n.dart';
-import '../services/library_store.dart';
 import '../services/native_bridge.dart';
 import '../services/settings_store.dart';
+import 'about_screen.dart';
 import 'debug_screen.dart';
-import 'translate_screen.dart';
+import 'onboarding_screen.dart';
+import 'splash_screen.dart';
+import 'support_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -18,7 +21,7 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  // Bagian terjemahan AI disembunyikan dulu (lihat Features), controller tetap disiapkan.
+  // Bagian API AI disembunyikan (lihat Features.showAiConfig), controller tetap disiapkan.
   late final TextEditingController _url;
   late final TextEditingController _key;
   late final TextEditingController _model;
@@ -26,6 +29,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _hideKey = true;
 
   static const _langs = ['Indonesian', 'English', 'Malay', 'Japanese', 'Korean', 'Chinese (Simplified)', 'Spanish', 'Portuguese'];
+  static const _langNames = <String, List<String>>{
+    'Indonesian': ['Indonesia', 'Indonesian'],
+    'English': ['Inggris', 'English'],
+    'Malay': ['Melayu', 'Malay'],
+    'Japanese': ['Jepang', 'Japanese'],
+    'Korean': ['Korea', 'Korean'],
+    'Chinese (Simplified)': ['Mandarin (Sederhana)', 'Chinese (Simplified)'],
+    'Spanish': ['Spanyol', 'Spanish'],
+    'Portuguese': ['Portugis', 'Portuguese'],
+  };
   static const _presets = {
     'OpenAI': ['https://api.openai.com/v1', 'gpt-4o-mini'],
     'Gemini': ['https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-2.0-flash'],
@@ -64,294 +77,143 @@ class _SettingsScreenState extends State<SettingsScreen> {
     messenger.showSnackBar(SnackBar(content: Text(saved)));
   }
 
-  Widget _head(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 4),
-        child: Text(text, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-      );
+  Future<void> _openReport() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final fail = context.t('Tidak bisa membuka browser. Buka manual: ${AppInfo.reportUrl}', 'Could not open the browser. Open it manually: ${AppInfo.reportUrl}');
+    var ok = false;
+    try {
+      ok = await launchUrl(Uri.parse(AppInfo.reportUrl), mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (!ok) messenger.showSnackBar(SnackBar(content: Text(fail), duration: const Duration(seconds: 6)));
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    final s = context.watch<SettingsStore>();
-    final muted = Theme.of(context).colorScheme.onSurface.withAlpha(140);
-    final custom = s.controlMode == 'custom';
+  // ------------------------------------------------------------ komponen
 
-    return Scaffold(
-      appBar: AppBar(title: Text(context.t('Pengaturan', 'Settings'))),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+  Widget _card(String title, IconData icon, List<Widget> children) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: scheme.onSurface.withAlpha(24)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Tampilan
-          _head(context.t('Tampilan', 'Appearance')),
-          const SizedBox(height: 4),
-          SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<String>(
-              segments: [
-                ButtonSegment(value: 'system', label: Text(context.t('Otomatis', 'Auto')), icon: const Icon(Icons.brightness_auto)),
-                ButtonSegment(value: 'light', label: Text(context.t('Terang', 'Light')), icon: const Icon(Icons.light_mode)),
-                ButtonSegment(value: 'dark', label: Text(context.t('Gelap', 'Dark')), icon: const Icon(Icons.dark_mode)),
-              ],
-              selected: {s.themeMode},
-              onSelectionChanged: (v) => s.setThemeMode(v.first),
-            ),
-          ),
-          const Divider(height: 32),
-
-          // 2. Setting tombol layar di game
-          _head(context.t('Tombol layar di game', 'On-screen buttons')),
-          const SizedBox(height: 4),
-          Text(context.t('Mode tombol', 'Button mode')),
-          const SizedBox(height: 6),
-          SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<String>(
-              segments: [
-                ButtonSegment(
-                    value: 'fixed',
-                    label: Text(context.t('Tetap', 'Fixed')),
-                    icon: const Icon(Icons.lock_outline)),
-                ButtonSegment(
-                    value: 'custom',
-                    label: Text(context.t('Bisa diatur', 'Editable')),
-                    icon: const Icon(Icons.open_with)),
-              ],
-              selected: {s.controlMode},
-              onSelectionChanged: (v) => s.setControlMode(v.first),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            custom
-                ? context.t(
-                    'Posisi dan ukuran tiap tombol diatur dari menu garis tiga di dalam game (Atur posisi dan ukuran tombol).',
-                    'Each button\'s position and size is edited from the three-line menu inside the game (Edit button position and size).')
-                : context.t(
-                    'Tombol selalu di posisi standar dan tidak ada menu edit. Paling simpel, cocok kalau kamu tidak mau repot mengatur.',
-                    'Buttons always stay in the standard position and there is no edit menu. Simplest option if you do not want to fiddle with it.'),
-            style: TextStyle(fontSize: 12, color: muted, height: 1.35),
-          ),
+          Row(children: [
+            Icon(icon, size: 16, color: scheme.primary),
+            const SizedBox(width: 8),
+            Text(title.toUpperCase(),
+                style: TextStyle(fontSize: 11.5, letterSpacing: 1, fontWeight: FontWeight.w700, color: scheme.onSurface.withAlpha(150))),
+          ]),
           const SizedBox(height: 10),
-          Text('${context.t('Transparansi tombol', 'Button opacity')}: ${(s.opacity * 100).round()}%'),
-          Slider(value: s.opacity, min: 0.15, max: 1, divisions: 17, onChanged: s.setOpacity),
-          Text('${context.t('Ukuran tombol', 'Button size')}: ${(s.btnScale * 100).round()}%'),
-          Slider(value: s.btnScale, min: 0.7, max: 1.6, divisions: 9, onChanged: s.setBtnScale),
-          if (custom)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.restart_alt, size: 18),
-                label: Text(context.t('Kembalikan posisi tombol', 'Reset button positions')),
-                onPressed: () async {
-                  final messenger = ScaffoldMessenger.of(context);
-                  final msg = context.t('Posisi tombol dikembalikan ke bawaan saat game dibuka berikutnya.',
-                      'Button positions will go back to default the next time a game opens.');
-                  await s.setResetControls(true);
-                  messenger.showSnackBar(SnackBar(content: Text(msg)));
-                },
-              ),
-            ),
-          const Divider(height: 32),
-
-          // 3. Izin penyimpanan
-          const _StoragePermissionTile(),
-
-          // 4. Cheat
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(context.t('Cheat', 'Cheat')),
-            subtitle: Text(context.t('Menu Cheat (mirip MTools) di dalam game. Kalau mati, menunya hilang dan semua cheat berhenti.',
-                'The MTools-style Cheat menu inside the game. When off, the menu is hidden and all cheats stop.')),
-            value: s.cheat,
-            onChanged: s.setCheat,
-          ),
-
-          // 5. Mode kursor
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(context.t('Mode kursor', 'Cursor mode')),
-            subtitle: Text(context.t(
-                'Layar jadi touchpad: geser satu jari untuk menggerakkan kursor, ketuk untuk klik. Di game RPG Maker, jari lain di sisi kiri layar = klik kiri, sisi kanan = klik kanan. Di game HTML, ketuk jari kedua untuk klik dan geser jari kedua untuk scroll.',
-                'The screen becomes a touchpad: drag one finger to move the cursor, tap to click. In RPG Maker games, a second finger on the left side = left click, right side = right click. In HTML games, tap a second finger to click and drag it to scroll.')),
-            value: s.cursorMode,
-            onChanged: s.setCursorMode,
-          ),
-          if (s.cursorMode) ...[
-            Text('${context.t('Kecepatan kursor', 'Cursor speed')}: ${s.cursorSpeed.toStringAsFixed(1)}x'),
-            Slider(value: s.cursorSpeed, min: 0.6, max: 4, divisions: 34, onChanged: s.setCursorSpeed),
-          ],
-          const Divider(height: 24),
-
-          // 6. Bahasa aplikasi
-          _head(context.t('Bahasa aplikasi', 'App language')),
-          Text(
-            context.t('Hanya mengubah tampilan app, bukan bahasa game.', 'Only changes the app interface, not the game\'s language.'),
-            style: TextStyle(fontSize: 12, color: muted),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'id', label: Text('Indonesia')),
-                ButtonSegment(value: 'en', label: Text('English')),
-              ],
-              selected: {s.appLang},
-              onSelectionChanged: (v) => s.setAppLang(v.first),
-            ),
-          ),
-          const SizedBox(height: 8),
-
-          // 7. Mode gamepad
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(context.t('Mode gamepad', 'Gamepad mode')),
-            subtitle: Text(context.t(
-                'Joystick, E, X, Shift, dan I di layar game RPG Maker. Di game HTML biasa tombolnya disembunyikan dulu (layarnya bisa disentuh langsung), nyalakan dari menu garis tiga di dalam game kalau perlu.',
-                'Joystick, E, X, Shift, and I on the RPG Maker game screen. In plain HTML games the buttons start hidden (the page is touchable directly), turn them on from the three-line menu in the game if you need them.')),
-            value: s.gamepad,
-            onChanged: s.setGamepad,
-          ),
-
-          // 8. FPS
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('FPS'),
-            subtitle: Text(context.t('Tampilkan frame per detik di pojok kanan atas game.', 'Show frames per second in the top right of the game.')),
-            value: s.fps,
-            onChanged: s.setFps,
-          ),
-
-          // 9. Performa (untuk HP RAM kecil)
-          const Divider(height: 32),
-          _head(context.t('Mode performa', 'Performance mode')),
-          const SizedBox(height: 4),
-          SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<String>(
-              segments: [
-                ButtonSegment(value: 'auto', label: Text(context.t('Otomatis', 'Auto')), icon: const Icon(Icons.auto_awesome)),
-                ButtonSegment(value: 'full', label: Text(context.t('Penuh', 'Full')), icon: const Icon(Icons.speed)),
-                ButtonSegment(value: 'saver', label: Text(context.t('Hemat', 'Saver')), icon: const Icon(Icons.battery_saver)),
-              ],
-              selected: {s.perfMode},
-              onSelectionChanged: (v) => s.setPerfMode(v.first),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            _perfHint(s.perfMode),
-            style: TextStyle(fontSize: 12, color: muted, height: 1.35),
-          ),
-
-          // Disembunyikan dulu: terjemahan AI
-          // Terjemahan bertahap: hanya bahasa tujuan dan tombol mulai. API, model, dan key tidak tampil.
-          if (Features.showTranslation) ..._translateSection(s, muted),
-
-          // Kolom API, model, dan key sengaja disembunyikan. Diatur lewat lib/config/translate_config.dart.
-          if (Features.showAiConfig) ..._translationSection(s, muted),
-
-          // Disembunyikan dulu: mode debug
-          if (Features.showDebug) ..._debugSection(s),
+          ...children,
         ],
       ),
     );
   }
 
-  static const _langNames = <String, List<String>>{
-    'Indonesian': ['Indonesia', 'Indonesian'],
-    'English': ['Inggris', 'English'],
-    'Malay': ['Melayu', 'Malay'],
-    'Japanese': ['Jepang', 'Japanese'],
-    'Korean': ['Korea', 'Korean'],
-    'Chinese (Simplified)': ['Mandarin (Sederhana)', 'Chinese (Simplified)'],
-    'Spanish': ['Spanyol', 'Spanish'],
-    'Portuguese': ['Portugis', 'Portuguese'],
-  };
+  Widget _label(String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 6, top: 4),
+        child: Text(text, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+      );
 
-  List<Widget> _translateSection(SettingsStore s, Color muted) => [
-        const Divider(height: 32),
-        _head(context.t('Terjemahan', 'Translation')),
-        Text(
-          context.t(
-              'Terjemahkan game bertahap supaya hemat kuota: pilih bagian yang mau diterjemahkan, edit hasilnya, lalu terapkan ke game.',
-              'Translate a game step by step to save quota: pick the parts to translate, edit the result, then apply it to the game.'),
-          style: TextStyle(fontSize: 12, color: muted, height: 1.35),
-        ),
-        const SizedBox(height: 8),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(context.t('Bahasa tujuan', 'Target language')),
-          trailing: DropdownButton<String>(
-            value: _langs.contains(s.targetLang) ? s.targetLang : _langs.first,
-            items: [
-              for (final l in _langs)
-                DropdownMenuItem(value: l, child: Text(context.t(_langNames[l]![0], _langNames[l]![1]))),
-            ],
-            onChanged: (v) {
-              if (v != null) s.setLang(v);
-            },
-          ),
-        ),
-        if (!TranslateConfig.ready)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              context.t('Layanan terjemahan belum diaktifkan di versi app ini.', 'The translation service is not enabled in this app version.'),
-              style: TextStyle(fontSize: 12, color: Colors.orange.shade300),
-            ),
-          ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: FilledButton.icon(
-            onPressed: TranslateConfig.ready ? _pickGame : null,
-            icon: const Icon(Icons.translate, size: 18),
-            label: Text(context.t('Terjemahkan game', 'Translate a game')),
-          ),
-        ),
-      ];
+  Widget _segments(String value, Map<String, String> options, void Function(String) onChanged) {
+    return SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<String>(
+        showSelectedIcon: false,
+        style: const ButtonStyle(visualDensity: VisualDensity.compact),
+        segments: [for (final e in options.entries) ButtonSegment(value: e.key, label: Text(e.value))],
+        selected: {value},
+        onSelectionChanged: (v) => onChanged(v.first),
+      ),
+    );
+  }
 
-  Future<void> _pickGame() async {
-    final messenger = ScaffoldMessenger.of(context);
-    final games = context.read<LibraryStore>().games;
-    if (games.isEmpty) {
-      messenger.showSnackBar(SnackBar(
-          content: Text(context.t('Belum ada game di Pustaka. Tambahkan dulu.', 'No games in the Library yet. Add one first.'))));
-      return;
-    }
-    final picked = await showModalBottomSheet<Game>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.6),
-          child: ListView(
-            shrinkWrap: true,
+  Widget _hint(String text) {
+    final muted = Theme.of(context).colorScheme.onSurface.withAlpha(150);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 4),
+      child: Text(text, style: TextStyle(fontSize: 12, color: muted, height: 1.35)),
+    );
+  }
+
+  Widget _toggle(String title, String sub, bool value, ValueChanged<bool> onChanged) {
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      title: Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+      subtitle: Text(sub, style: const TextStyle(fontSize: 12)),
+      value: value,
+      onChanged: onChanged,
+    );
+  }
+
+  Widget _link(IconData icon, String title, VoidCallback onTap) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      leading: Icon(icon, size: 21),
+      title: Text(title),
+      trailing: const Icon(Icons.chevron_right, size: 20),
+      onTap: onTap,
+    );
+  }
+
+  /// Pratinjau kecil susunan tombol di game: ikut berubah saat transparansi dan ukuran digeser.
+  Widget _preview(SettingsStore s) {
+    final k = s.btnScale;
+    Widget round(String t, double size) => Container(
+          width: size * k,
+          height: size * k,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white24, border: Border.all(color: Colors.white38)),
+          child: Text(t, style: TextStyle(color: Colors.white, fontSize: 11 * k, fontWeight: FontWeight.w700)),
+        );
+    Widget arm(IconData i) => Container(
+          width: 20 * k,
+          height: 20 * k,
+          decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(4)),
+          child: Icon(i, size: 17 * k, color: Colors.white70),
+        );
+    return Container(
+      height: 118,
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 8, bottom: 6),
+      decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(14)),
+      child: Opacity(
+        opacity: s.opacity,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: Text(ctx.t('Pilih game yang mau diterjemahkan', 'Pick the game to translate'),
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  arm(Icons.arrow_drop_up),
+                  Row(mainAxisSize: MainAxisSize.min, children: [arm(Icons.arrow_left), SizedBox(width: 20 * k, height: 20 * k), arm(Icons.arrow_right)]),
+                  arm(Icons.arrow_drop_down),
+                ],
               ),
-              for (final g in games)
-                ListTile(
-                  title: Text(g.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(g.engine),
-                  onTap: () => Navigator.pop(ctx, g),
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [round('X', 30), const SizedBox(width: 8), round('Z', 36)],
+              ),
             ],
           ),
         ),
       ),
     );
-    if (picked == null || !mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TranslateScreen(game: picked)));
   }
 
   String _perfHint(String mode) {
     if (mode == 'full') {
-      return context.t('Tanpa pembatasan. Cocok untuk HP RAM 6 GB ke atas.',
-          'No limits. Best for phones with 6 GB of RAM or more.');
+      return context.t('Tanpa pembatasan. Cocok untuk HP RAM 6 GB ke atas.', 'No limits. Best for phones with 6 GB of RAM or more.');
     }
     if (mode == 'saver') {
       return context.t(
@@ -361,6 +223,124 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return context.t(
         'Menyesuaikan RAM HP: RAM sekitar 3 GB ke bawah memakai mode Hemat, sekitar 4 GB memakai cache gambar yang lebih kecil, selebihnya penuh.',
         'Adapts to the phone\'s RAM: about 3 GB or less uses Saver, about 4 GB uses a smaller image cache, anything above runs at full performance.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<SettingsStore>();
+    final scheme = Theme.of(context).colorScheme;
+    final custom = s.controlMode == 'custom';
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Row(children: [
+          Icon(Icons.settings_outlined, color: scheme.primary),
+          const SizedBox(width: 10),
+          Text(context.t('Pengaturan', 'Settings')),
+        ]),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+        children: [
+          _card(context.t('Tampilan dan bahasa', 'Appearance and language'), Icons.palette_outlined, [
+            _label(context.t('Tema', 'Theme')),
+            _segments(s.themeMode, {'system': context.t('Auto', 'Auto'), 'light': context.t('Terang', 'Light'), 'dark': context.t('Gelap', 'Dark')}, s.setThemeMode),
+            const SizedBox(height: 10),
+            _label(context.t('Bahasa app', 'App language')),
+            _segments(s.appLang, {'id': 'Indonesia', 'en': 'English'}, s.setAppLang),
+            _hint(context.t('Hanya mengubah tampilan app, bukan bahasa game.', 'Only changes the app interface, not the game\'s language.')),
+          ]),
+          _card(context.t('Kontrol dan gameplay', 'Controls and gameplay'), Icons.gamepad_outlined, [
+            _label(context.t('Mode tombol', 'Button mode')),
+            _segments(s.controlMode, {'fixed': context.t('Tetap', 'Fixed'), 'custom': context.t('Atur sendiri', 'Editable')}, s.setControlMode),
+            _hint(custom
+                ? context.t('Posisi dan ukuran tiap tombol diatur dari menu garis tiga di dalam game (Atur posisi dan ukuran tombol).',
+                    'Each button\'s position and size is edited from the three-line menu inside the game (Edit button position and size).')
+                : context.t('Tombol selalu di posisi standar dan tidak ada menu edit. Paling simpel, langsung main.',
+                    'Buttons always stay in the standard position and there is no edit menu. Simplest, just play.')),
+            _preview(s),
+            Text('${context.t('Transparansi', 'Opacity')}: ${(s.opacity * 100).round()}%'),
+            Slider(value: s.opacity, min: 0.15, max: 1, divisions: 17, onChanged: s.setOpacity),
+            Text('${context.t('Ukuran tombol', 'Button size')}: ${(s.btnScale * 100).round()}%'),
+            Slider(value: s.btnScale, min: 0.7, max: 1.6, divisions: 9, onChanged: s.setBtnScale),
+            if (custom)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.restart_alt, size: 18),
+                  label: Text(context.t('Kembalikan posisi tombol', 'Reset button positions')),
+                  onPressed: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    final msg = context.t('Posisi tombol dikembalikan ke bawaan saat game dibuka berikutnya.',
+                        'Button positions will go back to default the next time a game opens.');
+                    await s.setResetControls(true);
+                    messenger.showSnackBar(SnackBar(content: Text(msg)));
+                  },
+                ),
+              ),
+            const Divider(height: 22),
+            _toggle(
+                context.t('Mode gamepad', 'Gamepad mode'),
+                context.t('Tombol layar di game RPG Maker. Di game HTML disembunyikan dulu.', 'On-screen buttons in RPG Maker games. Hidden at first in HTML games.'),
+                s.gamepad,
+                s.setGamepad),
+            _toggle(
+                context.t('Mode kursor', 'Cursor mode'),
+                context.t('Layar jadi touchpad: geser untuk menggerakkan kursor, ketuk untuk klik.', 'The screen becomes a touchpad: drag to move the cursor, tap to click.'),
+                s.cursorMode,
+                s.setCursorMode),
+            if (s.cursorMode) ...[
+              Text('${context.t('Kecepatan kursor', 'Cursor speed')}: ${s.cursorSpeed.toStringAsFixed(1)}x'),
+              Slider(value: s.cursorSpeed, min: 0.6, max: 4, divisions: 34, onChanged: s.setCursorSpeed),
+            ],
+            _toggle(
+                context.t('Menu Cheat', 'Cheat menu'),
+                context.t('Menu Cheat (mirip MTools) di dalam game. Kalau mati, semua cheat berhenti.', 'The MTools-style Cheat menu in the game. When off, all cheats stop.'),
+                s.cheat,
+                s.setCheat),
+            _toggle(context.t('Tampilkan FPS', 'Show FPS'), context.t('Frame per detik di pojok kanan atas game.', 'Frames per second at the top right of the game.'), s.fps, s.setFps),
+          ]),
+          _card(context.t('Performa dan izin', 'Performance and permission'), Icons.speed, [
+            _label(context.t('Mode performa', 'Performance mode')),
+            _segments(s.perfMode, {'auto': context.t('Auto', 'Auto'), 'full': context.t('Penuh', 'Full'), 'saver': context.t('Hemat', 'Saver')}, s.setPerfMode),
+            _hint(_perfHint(s.perfMode)),
+            const Divider(height: 22),
+            const _StoragePermissionTile(),
+          ]),
+          _card(context.t('Terjemahan', 'Translation'), Icons.translate, [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(context.t('Bahasa tujuan', 'Target language')),
+              trailing: DropdownButton<String>(
+                value: _langs.contains(s.targetLang) ? s.targetLang : _langs.first,
+                items: [for (final l in _langs) DropdownMenuItem(value: l, child: Text(context.t(_langNames[l]![0], _langNames[l]![1])))],
+                onChanged: (v) {
+                  if (v != null) s.setLang(v);
+                },
+              ),
+            ),
+            _hint(TranslateConfig.ready
+                ? context.t('Buka tab Terjemahan untuk memilih game dan bagian yang mau diterjemahkan.', 'Open the Translation tab to pick a game and the parts to translate.')
+                : context.t('Layanan terjemahan belum diaktifkan di versi app ini. Ekstrak dan edit teks tetap bisa dipakai.',
+                    'The translation service is not enabled in this app version. Extracting and editing text still work.')),
+          ]),
+          _card(context.t('Lainnya', 'More'), Icons.more_horiz, [
+            _link(Icons.menu_book_outlined, context.t('Panduan', 'Guide'),
+                () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const OnboardingScreen(replay: true)))),
+            _link(Icons.play_circle_outline, context.t('Putar ulang animasi pembuka', 'Replay opening animation'),
+                () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SplashScreen(replay: true)))),
+            _link(Icons.info_outline, context.t('Tentang', 'About'),
+                () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AboutScreen()))),
+            _link(Icons.favorite_border, context.t('Dukung developer', 'Support the developer'),
+                () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SupportScreen()))),
+            _link(Icons.bug_report_outlined, context.t('Lapor Bug / Error', 'Report a Bug / Error'), _openReport),
+          ]),
+          if (Features.showAiConfig) ..._translationSection(s, Theme.of(context).colorScheme.onSurface.withAlpha(140)),
+          if (Features.showDebug) ..._debugSection(s),
+        ],
+      ),
+    );
   }
 
   List<Widget> _translationSection(SettingsStore s, Color muted) => [

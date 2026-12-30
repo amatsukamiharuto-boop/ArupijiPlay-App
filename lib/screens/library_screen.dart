@@ -1,16 +1,14 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
-import '../config/features.dart';
 import '../models/game.dart';
 import '../services/i18n.dart';
 import '../services/library_store.dart';
 import '../services/native_bridge.dart';
 import '../services/settings_store.dart';
+import '../widgets/game_actions.dart';
 import '../widgets/game_card.dart';
+import 'game_detail_screen.dart';
 import 'onboarding_screen.dart';
 import 'translate_screen.dart';
 
@@ -23,8 +21,8 @@ class LibraryScreen extends StatefulWidget {
 
 class _LibraryScreenState extends State<LibraryScreen> {
   String _q = '';
-  String _sort = 'recent'; // recent, az, added
-  bool _searching = false;
+  String _filter = 'ALL'; // ALL, MV, MZ, HTML
+  bool _grid = true;
   final _search = TextEditingController();
 
   @override
@@ -35,21 +33,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   List<Game> _view(List<Game> all) {
     final q = _q.trim().toLowerCase();
-    final list = all.where((g) => q.isEmpty || g.title.toLowerCase().contains(q)).toList();
-    if (_sort == 'az') {
-      list.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-    } else if (_sort == 'added') {
-      list.sort((a, b) => b.addedAt.compareTo(a.addedAt));
-    }
-    // 'recent' mengikuti urutan LibraryStore: terakhir dimainkan lebih dulu
-    return list;
+    return all
+        .where((g) => (_filter == 'ALL' || engineShort(g.engine) == _filter) && (q.isEmpty || g.title.toLowerCase().contains(q)))
+        .toList();
   }
 
   Game? _lastPlayed(List<Game> all) {
     for (final g in all) {
-      if (g.lastPlayed > 0) return g;
+      if (g.lastPlayed > 0) return g; // LibraryStore sudah mengurutkan: terakhir dimainkan lebih dulu
     }
     return null;
+  }
+
+  void _open(BuildContext context, Game g) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => GameDetailScreen(game: g)));
+  }
+
+  Future<void> _onAction(BuildContext context, Game g, GameAction a) async {
+    if (a == GameAction.studio) {
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TranslateScreen(game: g)));
+    } else if (a == GameAction.rename) {
+      await renameGame(context, g);
+    } else {
+      await removeGame(context, g);
+    }
   }
 
   @override
@@ -57,7 +64,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final lib = context.watch<LibraryStore>();
     context.watch<SettingsStore>(); // supaya teks ikut berganti saat bahasa diubah
     final shown = _view(lib.games);
-    final last = _q.trim().isEmpty ? _lastPlayed(lib.games) : null;
+    final hero = (_q.trim().isEmpty && _filter == 'ALL') ? _lastPlayed(lib.games) : null;
 
     return Scaffold(
       body: SafeArea(
@@ -67,42 +74,49 @@ class _LibraryScreenState extends State<LibraryScreen> {
             SliverToBoxAdapter(child: _header(context, lib)),
             if (lib.busy) SliverToBoxAdapter(child: _ImportBanner(lib: lib)),
             if (lib.games.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: _EmptyState(onAdd: lib.busy ? null : () => _add(context)),
-              )
+              SliverFillRemaining(hasScrollBody: false, child: _EmptyState(onAdd: lib.busy ? null : () => _add(context)))
             else ...[
-              if (last != null)
-                SliverToBoxAdapter(child: _Hero(game: last, onPlay: () => _play(context, last))),
-              SliverToBoxAdapter(child: _sortChips(context)),
+              SliverToBoxAdapter(child: _searchBar(context)),
+              SliverToBoxAdapter(child: _filters(context)),
+              if (hero != null)
+                SliverToBoxAdapter(child: _Hero(game: hero, onOpen: () => _open(context, hero), onPlay: () => playGame(context, hero))),
               if (shown.isEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.all(32),
                     child: Center(
-                      child: Text(context.t('Tidak ada game dengan judul itu', 'No game matches that title'),
+                      child: Text(context.t('Tidak ada game yang cocok', 'No game matches'),
                           style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(150))),
+                    ),
+                  ),
+                )
+              else if (_grid)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                  sliver: SliverGrid(
+                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                      maxCrossAxisExtent: 200,
+                      childAspectRatio: 0.72,
+                      crossAxisSpacing: 12,
+                      mainAxisSpacing: 12,
+                    ),
+                    delegate: SliverChildBuilderDelegate(
+                      (_, i) {
+                        final g = shown[i];
+                        return GameCard(game: g, onOpen: () => _open(context, g), onAction: (a) => _onAction(context, g, a));
+                      },
+                      childCount: shown.length,
                     ),
                   ),
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 110),
-                  sliver: SliverGrid(
-                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                      maxCrossAxisExtent: 190,
-                      childAspectRatio: 0.7,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 14,
-                    ),
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                  sliver: SliverList(
                     delegate: SliverChildBuilderDelegate(
                       (_, i) {
                         final g = shown[i];
-                        return GameCard(
-                          game: g,
-                          onPlay: () => _play(context, g),
-                          onAction: (a) => _onAction(context, g, a),
-                        );
+                        return _ListRow(game: g, onOpen: () => _open(context, g), onAction: (a) => _onAction(context, g, a));
                       },
                       childCount: shown.length,
                     ),
@@ -112,99 +126,107 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ],
         ),
       ),
-      floatingActionButton: lib.games.isEmpty
-          ? null
-          : FloatingActionButton.extended(
-              onPressed: lib.busy ? null : () => _add(context),
-              shape: const StadiumBorder(),
-              icon: const Icon(Icons.add),
-              label: Text(context.t('Tambah Game', 'Add Game')),
-            ),
     );
   }
 
   Widget _header(BuildContext context, LibraryStore lib) {
     final scheme = Theme.of(context).colorScheme;
-    final muted = scheme.onSurface.withAlpha(150);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 14, 8, 6),
-      child: Column(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ShaderMask(
-                      shaderCallback: (r) =>
-                          LinearGradient(colors: [scheme.primary, scheme.secondary]).createShader(r),
-                      child: const Text('ArupijiPlay',
-                          style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, letterSpacing: -0.4, color: Colors.white)),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      context.t('${lib.games.length} game di pustaka', '${lib.games.length} games in your library'),
-                      style: TextStyle(fontSize: 12.5, color: muted),
-                    ),
-                  ],
+          Icon(Icons.sports_esports, color: scheme.primary, size: 36),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text.rich(
+                  TextSpan(children: [
+                    const TextSpan(text: 'Arupiji'),
+                    TextSpan(text: 'Play', style: TextStyle(color: scheme.primary)),
+                  ]),
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, height: 1.1),
                 ),
-              ),
-              if (lib.games.isNotEmpty)
-                IconButton(
-                  tooltip: context.t('Cari', 'Search'),
-                  icon: Icon(_searching ? Icons.close : Icons.search),
-                  onPressed: () => setState(() {
-                    _searching = !_searching;
-                    if (!_searching) {
-                      _q = '';
-                      _search.clear();
-                    }
-                  }),
-                ),
-            ],
-          ),
-          if (_searching)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(0, 8, 12, 4),
-              child: TextField(
-                controller: _search,
-                autofocus: true,
-                onChanged: (v) => setState(() => _q = v),
-                decoration: InputDecoration(
-                  isDense: true,
-                  prefixIcon: const Icon(Icons.search, size: 20),
-                  hintText: context.t('Cari judul game', 'Search game title'),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
-                ),
-              ),
+                Text(context.t('${lib.games.length} game', '${lib.games.length} games'),
+                    style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withAlpha(150))),
+              ],
             ),
+          ),
+          FilledButton.icon(
+            onPressed: lib.busy ? null : () => _add(context),
+            icon: const Icon(Icons.add, size: 18),
+            label: Text(context.t('Tambah', 'Add')),
+          ),
         ],
       ),
     );
   }
 
-  Widget _sortChips(BuildContext context) {
+  Widget _searchBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: TextField(
+        controller: _search,
+        onChanged: (v) => setState(() => _q = v),
+        decoration: InputDecoration(
+          isDense: true,
+          filled: true,
+          fillColor: scheme.surface,
+          prefixIcon: const Icon(Icons.search, size: 20),
+          suffixIcon: _q.isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () => setState(() {
+                    _q = '';
+                    _search.clear();
+                  }),
+                ),
+          hintText: context.t('Cari judul game...', 'Search game title...'),
+          contentPadding: const EdgeInsets.symmetric(vertical: 14),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: scheme.onSurface.withAlpha(24))),
+          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: scheme.onSurface.withAlpha(24))),
+        ),
+      ),
+    );
+  }
+
+  Widget _filters(BuildContext context) {
     final items = <MapEntry<String, String>>[
-      MapEntry('recent', context.t('Terakhir dimainkan', 'Recently played')),
-      MapEntry('added', context.t('Baru ditambah', 'Newest')),
-      MapEntry('az', 'A-Z'),
+      MapEntry('ALL', context.t('Semua', 'All')),
+      const MapEntry('MV', 'MV'),
+      const MapEntry('MZ', 'MZ'),
+      const MapEntry('HTML', 'HTML'),
     ];
-    return SizedBox(
-      height: 46,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 8, 6),
+      child: Row(
         children: [
-          for (final e in items)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                label: Text(e.value),
-                selected: _sort == e.key,
-                onSelected: (_) => setState(() => _sort = e.key),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final e in items)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(e.value),
+                        selected: _filter == e.key,
+                        onSelected: (_) => setState(() => _filter = e.key),
+                      ),
+                    ),
+                ],
               ),
             ),
+          ),
+          IconButton(
+            tooltip: _grid ? context.t('Tampilan daftar', 'List view') : context.t('Tampilan kotak', 'Grid view'),
+            icon: Icon(_grid ? Icons.view_list_rounded : Icons.grid_view_rounded),
+            onPressed: () => setState(() => _grid = !_grid),
+          ),
         ],
       ),
     );
@@ -213,37 +235,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Future<void> _add(BuildContext context) async {
     final lib = context.read<LibraryStore>();
     final messenger = ScaffoldMessenger.of(context);
-    final linkText = context.t(
-        'Game dibuka langsung dari foldernya, langsung siap. Cocok untuk game besar. '
-            'Butuh izin Akses semua file. Jangan hapus atau pindahkan foldernya.',
-        'The game opens straight from its folder and is ready right away. Good for big games. '
-            'Needs the All files access permission. Do not delete or move the folder.');
-    final copyText = context.t(
-        'Game disalin ke penyimpanan app. Folder asli boleh dihapus, tapi game besar butuh waktu lama dan ruang ganda.',
-        'The game is copied into the app storage. You may delete the original folder, but big games take long and use double the space.');
     final mode = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.bolt),
-              title: Text(ctx.t('Tanpa salin (cepat)', 'No copy (fast)')),
-              subtitle: Text(linkText),
-              onTap: () => Navigator.pop(ctx, 'link'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.copy_all),
-              title: Text(ctx.t('Salin ke app', 'Copy into app')),
-              subtitle: Text(copyText),
-              onTap: () => Navigator.pop(ctx, 'copy'),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
+      builder: (_) => const _AddSheet(),
     );
     if (mode == null || !context.mounted) return;
 
@@ -253,8 +249,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       messenger.showSnackBar(SnackBar(
         duration: const Duration(seconds: 8),
         content: Text(context.t(
-            'Izinkan "Akses semua file" untuk ArupijiPlay, lalu kembali ke app dan tekan Tambah Game lagi.',
-            'Allow "All files access" for ArupijiPlay, then come back and tap Add Game again.')),
+            'Izinkan "Akses semua file" untuk ArupijiPlay, lalu kembali ke app dan tekan Tambah lagi.',
+            'Allow "All files access" for ArupijiPlay, then come back and tap Add again.')),
       ));
       return;
     }
@@ -265,114 +261,216 @@ class _LibraryScreenState extends State<LibraryScreen> {
         : context.t('Gagal menambah game: ${r.error}', 'Could not add the game: ${r.error}');
     messenger.showSnackBar(SnackBar(content: Text(msg)));
   }
+}
 
-  Future<void> _play(BuildContext context, Game g) async {
-    final lib = context.read<LibraryStore>();
-    final settings = context.read<SettingsStore>();
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await lib.play(g, settings);
-    } on PlatformException catch (e) {
-      if (!context.mounted) return;
-      messenger.showSnackBar(SnackBar(
-          content: Text(context.t('Tidak bisa membuka game: ${e.message}', 'Could not open the game: ${e.message}'))));
-    }
+/// Lembar "Tambah Game": status izin, dua cara menambah, lalu pilih folder.
+class _AddSheet extends StatefulWidget {
+  const _AddSheet();
+  @override
+  State<_AddSheet> createState() => _AddSheetState();
+}
+
+class _AddSheetState extends State<_AddSheet> with WidgetsBindingObserver {
+  String _mode = 'link';
+  late Future<bool> _perm = NativeBridge.hasAllFilesAccess();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
   }
 
-  Future<void> _onAction(BuildContext context, Game g, GameAction a) async {
-    final lib = context.read<LibraryStore>();
-    if (a == GameAction.studio) {
-      if (Features.showTranslation) {
-        await Navigator.of(context).push(MaterialPageRoute(builder: (_) => TranslateScreen(game: g)));
-      }
-      return;
-    }
-    if (a == GameAction.rename) {
-      final c = TextEditingController(text: g.title);
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(ctx.t('Ubah judul', 'Rename')),
-          content: TextField(controller: c, autofocus: true),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(ctx.t('Batal', 'Cancel'))),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.t('Simpan', 'Save'))),
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // kembali dari halaman izin sistem: baca ulang statusnya
+    if (state == AppLifecycleState.resumed) setState(() => _perm = NativeBridge.hasAllFilesAccess());
+  }
+
+  Widget _option(String value, IconData icon, String title, String body, {String? badge}) {
+    final scheme = Theme.of(context).colorScheme;
+    final on = _mode == value;
+    return GestureDetector(
+      onTap: () => setState(() => _mode = value),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: on ? scheme.primary.withAlpha(24) : scheme.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: on ? scheme.primary : scheme.onSurface.withAlpha(30), width: on ? 1.6 : 1),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: on ? scheme.primary : scheme.onSurface.withAlpha(170), size: 26),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      Text(title, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
+                      if (badge != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(color: scheme.primary.withAlpha(40), borderRadius: BorderRadius.circular(10)),
+                          child: Text(badge, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: scheme.primary)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(body, style: TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onSurface.withAlpha(170))),
+                ],
+              ),
+            ),
           ],
         ),
-      );
-      if (ok == true) await lib.rename(g, c.text);
-    } else {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(ctx.t('Hapus game?', 'Remove game?')),
-          content: Text(ctx.t(
-              '"${g.title}" dihapus dari pustaka. Kalau game ini disalin ke app, salinannya ikut dihapus. Folder asli dan folder save tidak disentuh.',
-              '"${g.title}" will be removed from the library. If it was copied into the app, that copy is deleted too. The original folder and the save folder are not touched.')),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(ctx.t('Batal', 'Cancel'))),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(ctx.t('Hapus', 'Remove'))),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    context.watch<SettingsStore>();
+    final scheme = Theme.of(context).colorScheme;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, 0, 20, 16 + MediaQuery.of(context).viewInsets.bottom),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(context.t('Tambah Game', 'Add Game'), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 12),
+            FutureBuilder<bool>(
+              future: _perm,
+              builder: (_, snap) {
+                final ok = snap.data == true;
+                final c = ok ? Colors.green : Colors.orange;
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(color: c.withAlpha(30), borderRadius: BorderRadius.circular(14), border: Border.all(color: c.withAlpha(90))),
+                  child: Row(
+                    children: [
+                      Icon(ok ? Icons.check_circle : Icons.info_outline, color: ok ? Colors.green.shade400 : Colors.orange.shade300),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              ok ? context.t('Akses semua file: Aktif', 'All files access: On') : context.t('Akses semua file: Mati', 'All files access: Off'),
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              ok
+                                  ? context.t('Save aman walau app dihapus', 'Saves stay safe even if the app is removed')
+                                  : context.t('Dibutuhkan untuk Tanpa salin, dan supaya save bertahan', 'Needed for No copy, and so saves survive'),
+                              style: TextStyle(fontSize: 12, color: scheme.onSurface.withAlpha(170)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!ok) TextButton(onPressed: NativeBridge.requestAllFilesAccess, child: Text(context.t('Izinkan', 'Allow'))),
+                    ],
+                  ),
+                );
+              },
+            ),
+            _option(
+              'link',
+              Icons.bolt,
+              context.t('Tanpa salin', 'No copy'),
+              context.t('Langsung siap main dan hemat ruang. Folder asli jangan dihapus atau dipindah.',
+                  'Ready to play right away and saves space. Do not delete or move the original folder.'),
+              badge: context.t('Direkomendasikan', 'Recommended'),
+            ),
+            _option(
+              'copy',
+              Icons.copy_all,
+              context.t('Salin ke app', 'Copy into app'),
+              context.t('Folder asli boleh dihapus, tapi butuh waktu dan ruang dua kali lipat.',
+                  'You can delete the original folder, but it takes longer and needs double the space.'),
+            ),
+            const SizedBox(height: 4),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: FilledButton(
+                onPressed: () => Navigator.pop(context, _mode),
+                child: Text(context.t('Pilih Folder Game', 'Choose Game Folder'), style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
+              ),
+            ),
           ],
         ),
-      );
-      if (ok == true) await lib.remove(g);
-    }
+      ),
+    );
   }
 }
 
 /// Kartu besar untuk game yang terakhir dimainkan.
 class _Hero extends StatelessWidget {
-  const _Hero({required this.game, required this.onPlay});
+  const _Hero({required this.game, required this.onOpen, required this.onPlay});
   final Game game;
+  final VoidCallback onOpen;
   final VoidCallback onPlay;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final cover = game.cover;
-    final File? file = (cover != null && File(cover).existsSync()) ? File(cover) : null;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(20),
         child: Material(
-          color: scheme.primary.withAlpha(40),
+          color: scheme.surface,
           child: InkWell(
-            onTap: onPlay,
+            onTap: onOpen,
             child: SizedBox(
-              height: 160,
+              height: 150,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (file != null)
-                    Image.file(file, fit: BoxFit.cover, cacheWidth: 600, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+                  GameCover(game: game, cacheWidth: 700),
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.centerLeft,
                         end: Alignment.centerRight,
-                        colors: [Colors.black.withAlpha(215), Colors.black.withAlpha(80)],
+                        colors: [Colors.black.withAlpha(225), Colors.black.withAlpha(70)],
                       ),
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.all(18),
+                    padding: const EdgeInsets.all(16),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Text(context.t('LANJUTKAN BERMAIN', 'CONTINUE PLAYING'),
+                            style: const TextStyle(fontSize: 11, letterSpacing: 1.2, fontWeight: FontWeight.w700, color: Color(0xFF9CCBE8))),
+                        const SizedBox(height: 4),
+                        Text(game.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: Colors.white)),
+                        const SizedBox(height: 2),
                         Text(
-                          context.t('LANJUTKAN BERMAIN', 'CONTINUE PLAYING'),
-                          style: const TextStyle(fontSize: 11, letterSpacing: 1.2, fontWeight: FontWeight.w700, color: Color(0xFF8FD0F7)),
+                          '${context.t('Dimainkan', 'Played')} ${agoText(context, game.lastPlayed)}  ·  ${engineShort(game.engine)}',
+                          style: TextStyle(fontSize: 12, color: Colors.white.withAlpha(190)),
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          game.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: Colors.white, height: 1.15),
-                        ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         FilledButton.icon(
                           onPressed: onPlay,
                           icon: const Icon(Icons.play_arrow_rounded, size: 20),
@@ -383,6 +481,60 @@ class _Hero extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ListRow extends StatelessWidget {
+  const _ListRow({required this.game, required this.onOpen, required this.onAction});
+  final Game game;
+  final VoidCallback onOpen;
+  final void Function(GameAction) onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onOpen,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(width: 62, height: 62, child: GameCover(game: game, cacheWidth: 160)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(game.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                      const SizedBox(height: 3),
+                      Text('${engineShort(game.engine)}  ·  ${agoText(context, game.lastPlayed)}',
+                          style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withAlpha(150))),
+                    ],
+                  ),
+                ),
+                PopupMenuButton<GameAction>(
+                  onSelected: onAction,
+                  itemBuilder: (_) => [
+                    PopupMenuItem(value: GameAction.studio, child: Text(context.t('Terjemahan', 'Translation'))),
+                    PopupMenuItem(value: GameAction.rename, child: Text(context.t('Ubah judul', 'Rename'))),
+                    PopupMenuItem(value: GameAction.delete, child: Text(context.t('Hapus dari pustaka', 'Remove from library'))),
+                  ],
+                ),
+              ],
             ),
           ),
         ),
@@ -405,26 +557,17 @@ class _EmptyState extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 116,
-              height: 116,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [scheme.primary.withAlpha(70), scheme.secondary.withAlpha(60)],
-                ),
-              ),
-              child: Icon(Icons.folder_open_rounded, size: 54, color: scheme.primary),
+              width: 112,
+              height: 112,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: scheme.primary.withAlpha(34)),
+              child: Icon(Icons.folder_open_rounded, size: 52, color: scheme.primary),
             ),
             const SizedBox(height: 20),
-            Text(context.t('Belum ada game', 'No games yet'),
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            Text(context.t('Belum ada game', 'No games yet'), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
             Text(
-              context.t(
-                  'Tekan Tambah Game lalu pilih folder game RPG Maker MV atau MZ (yang berisi index.html atau folder www).',
-                  'Tap Add Game, then pick an RPG Maker MV or MZ game folder (one that has index.html or a www folder).'),
+              context.t('Tekan Tambah lalu pilih folder game RPG Maker MV atau MZ (yang berisi index.html atau folder www).',
+                  'Tap Add, then pick an RPG Maker MV or MZ game folder (one that has index.html or a www folder).'),
               textAlign: TextAlign.center,
               style: TextStyle(height: 1.45, color: scheme.onSurface.withAlpha(190)),
             ),
@@ -434,14 +577,9 @@ class _EmptyState extends StatelessWidget {
               runSpacing: 10,
               alignment: WrapAlignment.center,
               children: [
-                FilledButton.icon(
-                  onPressed: onAdd,
-                  icon: const Icon(Icons.add),
-                  label: Text(context.t('Tambah Game', 'Add Game')),
-                ),
+                FilledButton.icon(onPressed: onAdd, icon: const Icon(Icons.add), label: Text(context.t('Tambah Game', 'Add Game'))),
                 OutlinedButton.icon(
-                  onPressed: () => Navigator.of(context)
-                      .push(MaterialPageRoute<void>(builder: (_) => const OnboardingScreen(replay: true))),
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const OnboardingScreen(replay: true))),
                   icon: const Icon(Icons.help_outline, size: 18),
                   label: Text(context.t('Lihat panduan', 'View guide')),
                 ),
@@ -478,20 +616,16 @@ class _ImportBanner extends StatelessWidget {
       text = _phase(context);
     }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(value: lib.importProgress, minHeight: 6),
-          ),
+          ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(value: lib.importProgress, minHeight: 6)),
           const SizedBox(height: 6),
           Row(
             children: [
               Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
-              if (lib.canCancel)
-                TextButton(onPressed: lib.cancelImport, child: Text(context.t('Batal', 'Cancel'))),
+              if (lib.canCancel) TextButton(onPressed: lib.cancelImport, child: Text(context.t('Batal', 'Cancel'))),
             ],
           ),
         ],

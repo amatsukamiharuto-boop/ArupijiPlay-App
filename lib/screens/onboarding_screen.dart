@@ -18,15 +18,66 @@ class OnboardingScreen extends StatefulWidget {
   State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-class _OnboardingScreenState extends State<OnboardingScreen> {
+class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBindingObserver {
   static const _count = 5;
   final _pages = PageController();
   int _page = 0;
+  bool _permOk = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _checkPerm();
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pages.dispose();
     super.dispose();
+  }
+
+  // Pengguna kembali dari halaman izin sistem: status langsung diperbarui
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkPerm();
+  }
+
+  Future<void> _checkPerm() async {
+    final v = await NativeBridge.hasAllFilesAccess();
+    if (mounted && v != _permOk) setState(() => _permOk = v);
+  }
+
+  /// Baris status izin: hijau kalau aktif, kalau belum ada tombol untuk memberi izin.
+  Widget _permTile(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = _permOk ? const Color(0xFF3FB950) : scheme.secondary;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      decoration: _box(context),
+      child: Row(
+        children: [
+          Icon(_permOk ? Icons.check_circle : Icons.error_outline, color: color, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _permOk
+                  ? context.t('Akses semua file aktif', 'All files access is on')
+                  : context.t('Akses semua file belum aktif', 'All files access is off'),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (!_permOk)
+            TextButton(
+              onPressed: NativeBridge.requestAllFilesAccess,
+              child: Text(context.t('Aktifkan', 'Turn on')),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _finish() async {
@@ -205,14 +256,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         context.t('Folder aslinya boleh dihapus.', 'You can delete the original folder.'),
         context.t('Game besar butuh waktu lebih lama dan ruang dua kali lipat.', 'Big games take longer and need double the space.'),
       ]),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: OutlinedButton.icon(
-          onPressed: NativeBridge.requestAllFilesAccess,
-          icon: const Icon(Icons.folder_open, size: 18),
-          label: Text(context.t('Beri izin Akses semua file', 'Grant All files access')),
-        ),
-      ),
+      _permTile(context),
     ]);
   }
 
@@ -358,7 +402,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           context,
           Icons.bug_report_outlined,
           context.t('Menemukan bug?', 'Found a bug?'),
-          context.t('Buka halaman Tentang, lalu Lapor Bug / Error.', 'Open the About page, then Report a Bug / Error.')),
+          context.t('Buka Pengaturan, lalu Lainnya dan pilih Lapor Bug / Error.', 'Open Settings, then More and pick Report a Bug / Error.')),
     ]);
   }
 

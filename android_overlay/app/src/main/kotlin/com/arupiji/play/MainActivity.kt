@@ -158,6 +158,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun launchGame(a: Map<*, *>) {
+        L.en = a.s("appLang") == "en"
         val i = Intent(this, GameActivity::class.java).apply {
             putExtra("id", a.s("id"))
             putExtra("title", a.s("title"))

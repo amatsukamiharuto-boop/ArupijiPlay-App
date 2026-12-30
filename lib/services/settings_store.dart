@@ -26,6 +26,9 @@ class SettingsStore extends ChangeNotifier {
   /// true setelah pengguna selesai atau melewati panduan awal
   bool get onboardingDone => _p.getBool('onboardingDone') ?? false;
 
+  /// true setelah animasi pembuka lengkap (2 babak) pernah diputar. Sesudahnya memakai versi singkat.
+  bool get splashSeen => _p.getBool('splashSeen') ?? false;
+
   /// auto = menyesuaikan RAM HP, full = performa penuh, saver = hemat (30 FPS, cache gambar kecil)
   String get perfMode {
     final v = _p.getString('perfMode');
@@ -95,6 +98,10 @@ class SettingsStore extends ChangeNotifier {
   Future<void> setOnboardingDone(bool v) async {
     await _p.setBool('onboardingDone', v);
     notifyListeners();
+  }
+
+  Future<void> setSplashSeen(bool v) async {
+    await _p.setBool('splashSeen', v);
   }
 
   Future<void> setPerfMode(String v) async {
